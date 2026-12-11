@@ -2,6 +2,7 @@
 #include "update/platform/windows/HostSettings.h"
 #include <commctrl.h>
 #include <memory>
+#include <shellapi.h>
 
 namespace {
 using namespace daymark::update;
@@ -137,8 +138,15 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     try {
         config = win::hostSettings(win::installRoot(win::executable()));
-        if(const auto exit=win::forwardNative(config,"daymark-updater.exe",{}))return static_cast<int>(*exit);
+        int count=0;auto** values=CommandLineToArgvW(GetCommandLineW(),&count);
+        if(!values)fail("update.invalid_arguments",2);
+        const bool autostart=count==2 && std::wstring_view(values[1])==L"--autostart";
+        const bool invalid=count!=1 && !autostart;LocalFree(values);
+        if(invalid)fail("update.invalid_arguments",2);
+        const std::vector<std::wstring> arguments=autostart?std::vector<std::wstring>{L"--autostart"}:std::vector<std::wstring>{};
+        if(const auto exit=win::forwardNative(config,"daymark-updater.exe",arguments))return static_cast<int>(*exit);
         engine = std::make_unique<win::Engine>(config, cancel);
+        if(autostart){engine->launch(arguments);return 0;}
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS};
         InitCommonControlsEx(&controls);
         WNDCLASSW type{};

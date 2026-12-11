@@ -11,7 +11,7 @@ class SingleInstance final : public QObject {
 public:
     enum class Outcome { Primary, ActivatedExisting, Failed };
     using QObject::QObject;
-    Outcome acquire(const QString& dataDirectory);
+    Outcome acquire(const QString& dataDirectory,bool activateExisting=true);
 signals:
     void activationRequested();
 private:

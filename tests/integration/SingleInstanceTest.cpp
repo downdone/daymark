@@ -19,6 +19,12 @@ private slots:
         QVERIFY(!QFileInfo::exists(firstDirectory.filePath(QStringLiteral("daymark.sqlite"))));
         QVERIFY(!QFileInfo::exists(secondDirectory.filePath(QStringLiteral("daymark.sqlite"))));
     }
+    void backgroundProcessDoesNotActivate(){
+        QTemporaryDir dir;SingleInstance primary;QCOMPARE(primary.acquire(dir.path()),SingleInstance::Outcome::Primary);
+        QSignalSpy activated(&primary,&SingleInstance::activationRequested);QProcess child;
+        child.start(QCoreApplication::applicationFilePath(),{"--background-child",dir.path()});QVERIFY(child.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(),QProcess::NotRunning,10000);QCOMPARE(child.exitCode(),0);QCOMPARE(activated.count(),0);
+    }
     void secondProcessActivatesWithoutBecomingWriter()
     {
         QTemporaryDir dir(QDir::tempPath()+QStringLiteral("/daymark instance-XXXXXX"));QVERIFY(dir.isValid());
@@ -34,9 +40,9 @@ private slots:
 int main(int argc,char** argv)
 {
     QCoreApplication app(argc,argv);
-    if(app.arguments().size()==3 && app.arguments()[1]==QStringLiteral("--instance-child")) {
+    if(app.arguments().size()==3 && (app.arguments()[1]==QStringLiteral("--instance-child") || app.arguments()[1]==QStringLiteral("--background-child"))) {
         SingleInstance instance;
-        return instance.acquire(app.arguments()[2])==SingleInstance::Outcome::ActivatedExisting?0:9;
+        return instance.acquire(app.arguments()[2],app.arguments()[1]!=QStringLiteral("--background-child"))==SingleInstance::Outcome::ActivatedExisting?0:9;
     }
     SingleInstanceTest test;return QTest::qExec(&test,argc,argv);
 }

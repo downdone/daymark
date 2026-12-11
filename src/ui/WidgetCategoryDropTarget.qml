@@ -10,6 +10,7 @@ DropArea {
     property string destinationName:""
     property bool blocked:false
     property bool browseOnly:false
+    signal detachRequested(string id,real version,string context,string profile)
     signal browseRequested()
     signal moveAccepted(string destination)
     signal errorReported(string message)
@@ -23,6 +24,7 @@ DropArea {
         browseDelay.stop()
         if(browseOnly){drop.accepted=false;return}
         if(!allowed){drop.accepted=false;return}
+        if(workspace.task(sourceTask.taskId).parentTaskId){detachRequested(sourceTask.taskId,sourceTask.dragTaskVersion,contextKey,sourceTask.dragProfile);drop.accepted=false;return}
         if(workspace.moveWidgetTaskToCategory(sourceTask.taskId,sourceTask.dragTaskVersion,contextKey,sourceTask.dragProfile)){
             drop.acceptProposedAction();moveAccepted(destinationName)
         }else {drop.accepted=false;errorReported(workspace.widgetBrowseError || workspace.errorText)}

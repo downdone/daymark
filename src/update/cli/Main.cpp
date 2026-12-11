@@ -98,7 +98,7 @@ int wmain(int argc, wchar_t **argv) {
         std::map<std::string, std::wstring> options;
         for (int i = 2; i < argc; ++i) {
             auto key = win::utf8(argv[i]);
-            if (key == "--json" || key == "--auto") {
+            if (key == "--json" || key == "--auto" || (key == "--autostart" && command == "launch")) {
                 options[key] = L"1";
                 continue;
             }
@@ -136,6 +136,7 @@ int wmain(int argc, wchar_t **argv) {
                 {"bootstrap_protocol",1},{"toolchain_protocol",1},
                 {"versioned_host",win::executable().parent_path().parent_path().filename()=="tools"},
                 {"os_build",win::osBuild()},{"qt_required",false},
+                {"autostart_entry",win::utf8(win::nativeTool(settings,"daymark-updater.exe").native())},
                 {"trust_configured",!win::compiledKeys().empty()}}.dump()<<'\n';
             return 0;
         }
@@ -185,6 +186,7 @@ int wmain(int argc, wchar_t **argv) {
             std::vector<std::wstring> args;
             if (options.contains("--data-dir"))
                 args = {L"--data-dir", options["--data-dir"]};
+            if(options.contains("--autostart"))args.push_back(L"--autostart");
             engine.launch(args);
             return 0;
         }

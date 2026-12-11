@@ -398,7 +398,7 @@ void TaskWorkspace::setSearch(const QString& search)
     // Filtering stays debounced; permissions must update before the next input.
     emit stateChanged();
 }
-void TaskWorkspace::refreshClock(){m_today=m_clock.localToday();refresh();emit stateChanged();m_refreshPending=true;m_pendingMaintenance.start(0);}
+void TaskWorkspace::refreshClock(){const auto today=m_clock.localToday();if(today!=m_today){m_today=today;refresh();}emit stateChanged();m_refreshPending=true;m_pendingMaintenance.start(0);}
 void TaskWorkspace::switchSyncDatabase(const QString& path,std::function<void(Result<void>)> completed)
 {
     if(!m_ready || !begin()){completed(Result<void>::failure(ErrorCode::Cancelled,QStringLiteral("syncWorkspaceBusy")));return;}
@@ -595,7 +595,7 @@ bool TaskWorkspace::createTask(const QString& title,bool ignoreTime,const QVaria
 }
 void TaskWorkspace::loadWidgetBrowsePreferences()
 {
-    m_widgetContext=QStringLiteral("today");m_widgetCategoryToday=false;m_widgetShowShortcuts=true;
+    m_widgetMoveUndo.clear();m_widgetMoveVersions.clear();m_widgetMoveProfile.clear();m_widgetCompletedLimit=100;m_widgetCompletedExpanded=true;m_widgetCompletedCount=0;m_widgetContext=QStringLiteral("today");m_widgetCategoryToday=false;m_widgetShowShortcuts=true;
     m_widgetShortcutsInitialized=false;m_widgetShortcutKeys.clear();
     m_widgetPreferenceError.clear();m_widgetNotice.clear();
     m_widgetProfileToken=QString::fromLatin1(QCryptographicHash::hash(m_path.toUtf8(),QCryptographicHash::Sha256).toHex());
@@ -672,7 +672,8 @@ void TaskWorkspace::refreshWidgetBrowse()
         emit widgetContextChanging();m_widgetContext=QStringLiteral("today");m_widgetNotice=tr("原分类已不可用，已回到今天。");changed=true;
     }
     if(changed)saveWidgetBrowsePreferences();
-    const auto selected=m_widgetContext==QStringLiteral("today")?QueryService::visibleHierarchy(m_todayTasks.items()):QueryService::selectWidget(m_cache,m_widgetContext,m_widgetCategoryToday,m_today);
+    m_widgetCompletedCount=0;
+    const auto selected=m_widgetContext==QStringLiteral("today")?QueryService::visibleHierarchy(m_todayTasks.items()):QueryService::selectWidget(m_cache,m_widgetContext,m_widgetCategoryToday,m_today,m_preferences.value(QStringLiteral("widgetShowCompletedInCategory")).toBool(),m_widgetCompletedExpanded?m_widgetCompletedLimit:0,&m_widgetCompletedCount);
     m_widgetTasks.replace(selected,m_today);m_widgetRows.clear();m_widgetRows.reserve(selected.size());
     for(qsizetype row=0;row<selected.size();++row)m_widgetRows.insert(selected[row].id,row);
     if(previous!=m_widgetCatalog || changed)emit widgetCategoriesChanged();
@@ -685,7 +686,7 @@ bool TaskWorkspace::setWidgetContext(const QString& key)
         m_widgetNotice=tr("分类已不可用，请重新选择。");emit widgetBrowseChanged();return false;
     }
     if(key==m_widgetContext)return true;
-    emit widgetContextChanging();m_widgetContext=key;m_widgetNotice.clear();saveWidgetBrowsePreferences();refreshWidgetBrowse();return true;
+    emit widgetContextChanging();m_widgetCompletedLimit=100;m_widgetCompletedExpanded=true;m_widgetContext=key;m_widgetNotice.clear();saveWidgetBrowsePreferences();refreshWidgetBrowse();return true;
 }
 bool TaskWorkspace::setWidgetCategoryToday(bool enabled)
 {
@@ -718,6 +719,14 @@ QVariantMap TaskWorkspace::widgetCategoryNeighbor(const QString& key,int directi
 bool TaskWorkspace::canMoveWidgetCategory(const QString& key,int direction) const
 {
     return m_ready && !m_busy && !widgetCategoryNeighbor(key,direction).isEmpty();
+}
+bool TaskWorkspace::dropWidgetCategory(const QString& source,qint64 version,const QString& target,qint64 targetVersion,bool after,const QString& profile)
+{
+    if(profile!=m_widgetProfileToken || source==target || !source.contains(':') || !target.contains(':'))return false;
+    QVariantMap from,to;
+    for(const auto& value:m_widgetCatalog){const auto item=value.toMap();if(item.value("key")==source)from=item;if(item.value("key")==target)to=item;}
+    if(from.isEmpty() || to.isEmpty() || from.value("kind")!=to.value("kind") || from.value("parentId")!=to.value("parentId"))return false;
+    return runCatalog([=](TaskWorker& worker){return worker.catalogService->reorder(from.value("kind").toString(),from.value("id").toString(),version,to.value("id").toString(),targetVersion,after);},QStringLiteral("widgetCategoryOrder"));
 }
 bool TaskWorkspace::moveWidgetCategory(const QString& key,qint64 version,int direction)
 {
@@ -820,18 +829,45 @@ QString TaskWorkspace::widgetCategoryDropReason(const QString& id,qint64 version
     if(task->projectId==target.projectId && task->areaId==target.areaId)return tr("任务已在该分类中。");
     return {};
 }
-bool TaskWorkspace::moveWidgetTaskToCategory(const QString& id,qint64 version,const QString& context,const QString& profile)
+bool TaskWorkspace::moveWidgetTaskToCategory(const QString& id,qint64 version,const QString& context,const QString& profile,bool detachConfirmed)
 {
     if(m_busy)return false;
     const auto reason=widgetCategoryDropReason(id,version,context,profile);
     if(!reason.isEmpty()){m_widgetNotice=reason;emit widgetBrowseChanged();return false;}
+    const auto* source=cachedTask(id);
+    if(source && !source->parentTaskId.isEmpty() && !detachConfirmed){m_widgetNotice=tr("此操作会将子任务移出父任务，请确认后重试。");emit widgetBrowseChanged();return false;}
     const auto target=TaskService::draftForScope(context,m_today);
     TaskPatch patch;patch.projectId=target.projectId.isEmpty()?FieldPatch<QString>::clear():FieldPatch<QString>::set(target.projectId);
-    patch.areaId=target.areaId.isEmpty()?FieldPatch<QString>::clear():FieldPatch<QString>::set(target.areaId);
-    patch.headingId=FieldPatch<QString>::clear();
+    patch.areaId=target.areaId.isEmpty()?FieldPatch<QString>::clear():FieldPatch<QString>::set(target.areaId);patch.headingId=FieldPatch<QString>::clear();
+    auto before=std::make_shared<QList<Task>>();auto versions=std::make_shared<QHash<QString,qint64>>();
     m_widgetNotice.clear();
-    return runTask(QStringLiteral("widgetMoveCategory"),[id,version,patch](TaskWorker& worker){return worker.service->edit(id,version,patch);});
+    return runCatalog([=](TaskWorker& worker)->Result<void>{
+        const auto all=worker.repository->all();if(!all.ok())return {all.error};QSet<QString> ids{id};
+        bool added=true;while(added){added=false;for(const auto& t:all.value)if(ids.contains(t.parentTaskId) && !ids.contains(t.id)){ids.insert(t.id);added=true;}}
+        for(const auto& t:all.value)if(ids.contains(t.id))before->append(t);
+        std::stable_sort(before->begin(),before->end(),[&](const Task& a,const Task& b){return a.id==id && b.id!=id;});
+        const auto changed=worker.service->edit(id,version,patch);if(!changed.ok())return {changed.error};
+        for(const auto& t:*before){const auto current=worker.repository->find(t.id);if(!current.ok())return {current.error};versions->insert(t.id,current.value.rowVersion);}return {};
+    },QStringLiteral("widgetMoveCategory"),[this,before,versions,profile]{m_widgetMoveUndo=*before;m_widgetMoveVersions=*versions;m_widgetMoveProfile=profile;emit stateChanged();});
 }
+bool TaskWorkspace::undoWidgetMove()
+{
+    if(!canUndoWidgetMove() || m_busy)return false;
+    const auto saved=m_widgetMoveUndo;const auto versions=m_widgetMoveVersions;
+    return runCatalog([=](TaskWorker& worker)->Result<void>{
+        for(const auto& t:saved){const auto current=worker.repository->find(t.id);if(!current.ok())return {current.error};if(current.value.rowVersion!=versions.value(t.id))return Result<void>::failure(ErrorCode::Conflict,QStringLiteral("conflict"));}
+        const auto all=worker.repository->all();if(!all.ok())return {all.error};
+        QSet<QString> ids;for(const auto& t:saved)ids.insert(t.id);
+        for(const auto& t:all.value)if(ids.contains(t.parentTaskId) && !ids.contains(t.id))return Result<void>::failure(ErrorCode::Conflict,QStringLiteral("conflict"));
+        return worker.repository->atomically([&]()->Result<void>{
+            for(const auto& t:saved){const auto current=worker.repository->find(t.id);if(!current.ok())return {current.error};TaskPatch patch;
+                const auto field=[](const QString& s){return s.isEmpty()?FieldPatch<QString>::clear():FieldPatch<QString>::set(s);};
+                patch.projectId=field(t.projectId);patch.areaId=field(t.areaId);patch.headingId=field(t.headingId);patch.parentTaskId=field(t.parentTaskId);
+                const auto restored=worker.service->edit(t.id,current.value.rowVersion,patch);if(!restored.ok())return {restored.error};}return {};
+        });
+    },QStringLiteral("widgetMoveUndo"),[this]{m_widgetMoveUndo.clear();m_widgetMoveVersions.clear();emit stateChanged();});
+}
+
 bool TaskWorkspace::moveWidgetTask(const QString& id,int direction)
 {
     const auto target=widgetSiblingIndex(id,direction);
@@ -943,7 +979,7 @@ bool TaskWorkspace::setPreference(const QString& key,const QVariant& value)
     settings.sync();
     if(settings.status()!=QSettings::NoError){if(calendarLayer)applyCalendarLayer(m_preferences.value(QStringLiteral("desktopCalendarPinned")).toBool(),m_preferences.value(QStringLiteral("desktopCalendarTopmost")).toBool());settingsFailed();return false;}
     if(calendarLayer)m_preferences=next;
-    m_preferences[key]=value;if(manualAccessibility)m_preferences[QStringLiteral("followSystemAccessibility")]=false;if(key==QStringLiteral("listShowSubtasks"))refresh(false);if(key==QStringLiteral("reminderPopups"))refreshReminderAlerts();emit stateChanged();return true;
+    m_preferences[key]=value;if(key==QStringLiteral("widgetShowCompletedInCategory")){m_widgetCompletedLimit=100;refreshWidgetBrowse();}if(manualAccessibility)m_preferences[QStringLiteral("followSystemAccessibility")]=false;if(key==QStringLiteral("listShowSubtasks"))refresh(false);if(key==QStringLiteral("reminderPopups"))refreshReminderAlerts();emit stateChanged();return true;
 }
 QVariantMap TaskWorkspace::systemAccessibility() const
 {
@@ -1142,6 +1178,8 @@ bool TaskWorkspace::runCatalog(std::function<Result<void>(TaskWorker&)> command,
         const auto events=EventRepository(worker->database.connection()).all();const auto history=worker->repository->reminderHistory();const auto alerts=worker->repository->reminderCandidates();
         if(self)QMetaObject::invokeMethod(self.data(),[self,result,tasks,catalog,rules,events,history,alerts,operation,completed]{
             if(!self)return;
+            const auto sameVersions=[](const auto& a,const auto& b){if(a.size()!=b.size())return false;for(qsizetype i=0;i<a.size();++i)if(a[i].id!=b[i].id || a[i].rowVersion!=b[i].rowVersion)return false;return true;};
+            const bool unchanged=operation==QStringLiteral("maintenance") && tasks.ok() && catalog.ok() && rules.ok() && events.ok() && history.ok() && alerts.ok() && tasks.value==self->m_cache && sameVersions(catalog.value,self->m_catalog) && rules.value==self->m_rules && sameVersions(events.value,self->m_events) && history.value==self->m_taskNotifications && alerts.value==self->m_reminderCandidates;
             self->m_busy=false;if((operation!=QStringLiteral("maintenance") && operation!=QStringLiteral("calendarRange")) || !result.ok())self->m_error=result.error;
             if(tasks.ok())self->m_cache=tasks.value;else self->m_error=tasks.error;
             if(catalog.ok())self->m_catalog=catalog.value;else self->m_error=catalog.error;
@@ -1150,7 +1188,7 @@ bool TaskWorkspace::runCatalog(std::function<Result<void>(TaskWorker&)> command,
             if(history.ok())self->m_taskNotifications=history.value;else self->m_error=history.error;
             if(alerts.ok())self->m_reminderCandidates=alerts.value;else self->m_error=alerts.error;
             const bool success=result.ok() && tasks.ok() && catalog.ok() && rules.ok() && events.ok() && history.ok() && alerts.ok();
-            if(success)self->publishCommittedSnapshot(operation==QStringLiteral("maintenance")?QStringLiteral("cycle"):QStringLiteral("local"));else self->refresh();
+            if(success){if(!unchanged)self->publishCommittedSnapshot(operation==QStringLiteral("maintenance")?QStringLiteral("cycle"):QStringLiteral("local"));}else self->refresh();
             emit self->stateChanged();if(success && completed)completed();emit self->operationFinished(operation,success);
             if(operation==QStringLiteral("batch") && result.ok())self->maintain();
         },Qt::QueuedConnection);

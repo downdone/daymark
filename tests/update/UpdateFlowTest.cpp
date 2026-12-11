@@ -12,7 +12,13 @@
 class UpdateFlowTest final : public QObject {
     Q_OBJECT
   private slots:
+    void firstLaunchReportsActualPermissionError_data() {
+        QTest::addColumn<QStringList>("arguments");
+        QTest::newRow("manual") << QStringList{};
+        QTest::newRow("autostart") << QStringList{QStringLiteral("--autostart")};
+    }
     void firstLaunchReportsActualPermissionError() {
+        QFETCH(QStringList,arguments);
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
         const auto executable = temporary.filePath("daymark.exe");
@@ -31,7 +37,7 @@ class UpdateFlowTest final : public QObject {
                                                FILE_ATTRIBUTE_NORMAL); }
         } restore{lock};
         QProcess process;
-        process.start(executable, {});
+        process.start(executable, arguments);
         QVERIFY(process.waitForStarted());
         HWND dialog = nullptr;
         struct Search { DWORD pid; HWND *window; } search{DWORD(process.processId()), &dialog};

@@ -61,6 +61,11 @@ class TaskWorkspace : public QObject {
     Q_PROPERTY(QString widgetBrowseKey READ widgetBrowseKey NOTIFY widgetBrowseChanged)
     Q_PROPERTY(QString widgetBrowseError READ widgetBrowseError NOTIFY widgetBrowseChanged)
     Q_PROPERTY(bool widgetPreferencesUnsaved READ widgetPreferencesUnsaved NOTIFY widgetBrowseChanged)
+    Q_PROPERTY(bool canUndoWidgetMove READ canUndoWidgetMove NOTIFY stateChanged)
+    Q_PROPERTY(int widgetCompletedCount READ widgetCompletedCount NOTIFY widgetBrowseChanged)
+    Q_PROPERTY(int widgetOpenCount READ widgetOpenCount NOTIFY widgetBrowseChanged)
+    Q_PROPERTY(bool widgetCompletedExpanded READ widgetCompletedExpanded NOTIFY widgetBrowseChanged)
+    Q_PROPERTY(bool widgetHasMoreCompleted READ widgetHasMoreCompleted NOTIFY widgetBrowseChanged)
     Q_PROPERTY(bool widgetCategoryToday READ widgetCategoryToday NOTIFY widgetBrowseChanged)
     Q_PROPERTY(bool widgetShowShortcuts READ widgetShowShortcuts NOTIFY widgetBrowseChanged)
     Q_PROPERTY(QVariantList widgetCategories READ widgetCategories NOTIFY widgetCategoriesChanged)
@@ -160,17 +165,24 @@ public:
     QString widgetBrowseKey() const {return m_widgetContext==QStringLiteral("today")?m_widgetContext:m_widgetContext+QLatin1Char('/')+(m_widgetCategoryToday?QStringLiteral("today"):QStringLiteral("all"));}
     QString widgetBrowseError() const {return m_widgetPreferenceError.isEmpty()?m_widgetNotice:m_widgetPreferenceError+(m_widgetNotice.isEmpty()?QString():QLatin1Char('\n')+m_widgetNotice);}
     bool widgetPreferencesUnsaved() const {return !m_widgetPreferenceError.isEmpty();}
+    int widgetCompletedCount()const{return m_widgetCompletedCount;}
+    int widgetOpenCount()const{return m_widgetTasks.rowCount()-qMin(m_widgetCompletedExpanded?m_widgetCompletedLimit:0,m_widgetCompletedCount);}
+    bool widgetCompletedExpanded()const{return m_widgetCompletedExpanded;}
+    bool widgetHasMoreCompleted()const{return m_widgetCompletedExpanded && m_widgetCompletedCount>m_widgetCompletedLimit;}
+    Q_INVOKABLE void setWidgetCompletedExpanded(bool value){m_widgetCompletedExpanded=value;refreshWidgetBrowse();}
+    Q_INVOKABLE void loadMoreWidgetCompleted(){m_widgetCompletedLimit+=100;refreshWidgetBrowse();}
     bool widgetCategoryToday() const {return m_widgetCategoryToday;}
     bool widgetShowShortcuts() const {return m_widgetShowShortcuts;}
     QVariantList widgetCategories() const;
     QVariantList widgetShortcuts() const;
-    QString firstWidgetTitle() const {return m_widgetTasks.items().isEmpty()?QString():m_widgetTasks.items().first().title;}
+    QString firstWidgetTitle() const {for(const auto& t:m_widgetTasks.items())if(t.status==QStringLiteral("OPEN"))return t.title;return {};}
     Q_INVOKABLE bool setWidgetContext(const QString& key);
     Q_INVOKABLE bool setWidgetCategoryToday(bool enabled);
     Q_INVOKABLE void requestWidgetCategoryToday(bool enabled){emit widgetCategoryRangeRequested(enabled);}
     Q_INVOKABLE bool setWidgetShowShortcuts(bool enabled);
     Q_INVOKABLE bool setWidgetShortcut(const QString& key,bool enabled);
     Q_INVOKABLE bool canMoveWidgetCategory(const QString& key,int direction) const;
+    Q_INVOKABLE bool dropWidgetCategory(const QString& source,qint64 version,const QString& target,qint64 targetVersion,bool after,const QString& profile);
     Q_INVOKABLE bool moveWidgetCategory(const QString& key,qint64 version,int direction);
     Q_INVOKABLE bool retryWidgetBrowsePreferences();
     Q_INVOKABLE bool createWidgetTask(const QString& title,const QString& context,bool todayOnly,const QString& profileToken,bool ignoreTime=false,const QVariantMap& timing={});
@@ -180,7 +192,9 @@ public:
     Q_INVOKABLE bool canDropWidgetTask(const QString& source,const QString& target) const;
     Q_INVOKABLE bool dropWidgetTask(const QString& source,const QString& target);
     Q_INVOKABLE QString widgetCategoryDropReason(const QString& id,qint64 version,const QString& context,const QString& profile) const;
-    Q_INVOKABLE bool moveWidgetTaskToCategory(const QString& id,qint64 version,const QString& context,const QString& profile);
+    bool canUndoWidgetMove()const{return !m_widgetMoveUndo.isEmpty() && m_widgetMoveProfile==m_widgetProfileToken;}
+    Q_INVOKABLE bool undoWidgetMove();
+    Q_INVOKABLE bool moveWidgetTaskToCategory(const QString& id,qint64 version,const QString& context,const QString& profile,bool detachConfirmed=false);
     Q_INVOKABLE bool canMoveWidgetTask(const QString& id,int direction) const;
     Q_INVOKABLE bool moveWidgetTask(const QString& id,int direction);
     TaskListModel* deadlineTasks() {return &m_deadlineTasks;}
@@ -413,6 +427,9 @@ private:
     TaskWorker* m_worker=nullptr;
     TaskListModel m_tasks, m_todayTasks,m_deadlineTasks,m_widgetTasks;
     QString m_widgetContext=QStringLiteral("today"),m_widgetProfileToken,m_widgetNotice,m_widgetPreferenceError;
+    QList<Task> m_widgetMoveUndo;QHash<QString,qint64> m_widgetMoveVersions;QString m_widgetMoveProfile;
+    int m_widgetCompletedCount=0,m_widgetCompletedLimit=100;
+    bool m_widgetCompletedExpanded=true;
     bool m_widgetCategoryToday=false,m_widgetShowShortcuts=true,m_widgetShortcutsInitialized=false;
     QStringList m_widgetShortcutKeys;
     QVariantList m_widgetCatalog;
@@ -460,7 +477,7 @@ private:
     bool m_reminderInboxActive=false;
     QTimer m_reminderTimer;
     QVariantMap m_viewCounts;
-    QVariantMap m_preferences{{"telemetryEnabled",false},{"recognizeTaskTime",true},{"recognitionDateReminder",false},{"recognitionReminderTime","09:00"},{"followSystemAccessibility",true},{"calendarScale","month"},{"desktopCalendarScale","month"},{"listShowSubtasks",true},{"reduceMotion",false},{"highContrast",false},{"compact",true},{"sidebarCollapsed",false},{"sidebarTasksExpanded",true},{"sidebarPlanningExpanded",true},{"sidebarLibraryExpanded",true},{"sidebarTagsExpanded",true},{"solidWidget",false},{"closeNoticeSeen",false},{"backupDays",1},{"systemReminders",true},{"reminderPopups",true},{"desktopCalendarVisible",false},{"desktopCalendarTopmost",false},{"desktopCalendarPinned",false},{"desktopCalendarOpacity",90}};
+    QVariantMap m_preferences{{"widgetShowCompletedInCategory",false},{"widgetCategoryRailPinned",false},{"telemetryEnabled",false},{"recognizeTaskTime",true},{"recognitionDateReminder",false},{"recognitionReminderTime","09:00"},{"followSystemAccessibility",true},{"calendarScale","month"},{"desktopCalendarScale","month"},{"listShowSubtasks",true},{"reduceMotion",false},{"highContrast",false},{"compact",true},{"sidebarCollapsed",false},{"sidebarTasksExpanded",true},{"sidebarPlanningExpanded",true},{"sidebarLibraryExpanded",true},{"sidebarTagsExpanded",true},{"solidWidget",false},{"closeNoticeSeen",false},{"backupDays",1},{"systemReminders",true},{"reminderPopups",true},{"desktopCalendarVisible",false},{"desktopCalendarTopmost",false},{"desktopCalendarPinned",false},{"desktopCalendarOpacity",90}};
     QTimer m_searchTimer,m_dateTimer,m_midnightTimer,m_undoTimer,m_maintenanceTimer;
     bool applyCalendarLayer(bool desktop,bool topmost);
     QPointer<QWindow> m_calendarWindow;

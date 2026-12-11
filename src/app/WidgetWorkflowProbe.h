@@ -21,6 +21,7 @@ public:
         :w(workspace),c(controller),main(main),widget(widget),shot(std::move(shot)){wait.start();}
     ~WidgetWorkflowProbe(){QObject::disconnect(maintenanceObservation);}
     QString advance(){
+        if(finished)return QStringLiteral("DONE");
         if(!w.ready() || w.busy())return {};
         auto fail=[&](const QString& why){return QStringLiteral("Widget workflow %1: %2").arg(phase).arg(why);};
         auto* inspector=find("widgetTaskInspector");auto* inbox=find("widgetReminderInbox");
@@ -28,6 +29,7 @@ public:
         if(phase==0){w.setPreference("systemReminders",false);w.setPreference("reminderPopups",false);c.selectForm(0);c.setVisible(true);w.createTodayTask(QStringLiteral("小窗流程验收"));}
         else if(phase==1){
             id=w.widgetTasks()->taskIdAt(0);if(id.isEmpty())return fail("fixture task");
+            if(find("widgetCompletedSection"))return fail("Today must not display a completed group");
             if(c.panelSidebarWidth()==0)return fail("category rail did not expand");
             width=c.panelRect().width()-c.panelSidebarWidth();
             if(!QMetaObject::invokeMethod(widget,"openSmallTask",Q_ARG(QVariant,id),Q_ARG(QVariant,QVariant::fromValue(find("widgetMore")))))return fail("open inspector");
@@ -209,7 +211,7 @@ public:
                 if(!w.backgroundBusy())return;
                 auto* submit=find("widgetQuickSubmit");
                 observedBackground=true;
-                stableBackground=stableBackground && child->isEnabled() && child->hasActiveFocus() &&
+                stableBackground=stableBackground && find("widgetAdd")->property("enabled").toBool() && child->isEnabled() && child->hasActiveFocus() &&
                     child->property("inputMethodComposing").toBool() && submit && submit->property("enabled").toBool();
             });
             w.setInteractionActive(false);
@@ -272,7 +274,45 @@ public:
         }else if(phase==47){
             if(inspector->property("visible").toBool() || w.subtaskChoices(id).size()!=2)
                 return fail("save and exit must submit child draft before closing");
-            return QStringLiteral("DONE");
+            w.setWidgetShowShortcuts(true);w.setWidgetContext(toCategory);widget->resize(640,600);
+            find("widgetCategoryNavigation")->setProperty("transientExpanded",true);
+        }else if(phase==48){
+            auto* source=qobject_cast<QQuickItem*>(find("widgetCategoryGesture-"+toCategory));
+            auto* target=qobject_cast<QQuickItem*>(find("widgetShortcut-"+fromCategory));
+            if(!source || !target || !source->isVisible() || !target->isVisible())return fail("category drag fixtures");
+            const auto at=source->mapToScene(QPointF(source->width()/2,source->height()/2));dropAt=target->mapToScene(QPointF(target->width()/2,2));
+            pointer(QEvent::MouseMove,at);pointer(QEvent::MouseButtonPress,at);pointer(QEvent::MouseMove,at+QPointF(24,0));pointer(QEvent::MouseMove,dropAt);
+            if(!widget->property("categoryDragging").toBool())return fail("category drag starts from its row");
+        }else if(phase==49){
+            capture(widget,"category-order-preview");pointer(QEvent::MouseButtonRelease,dropAt);
+        }else if(phase==50){
+            QStringList keys;for(const auto& entry:w.widgetCategories())keys.append(entry.toMap().value("key").toString());
+            if(keys.indexOf(toCategory)>=keys.indexOf(fromCategory) || widget->property("categoryDragging").toBool())return fail("category drop commits the shared order once");
+            if(!QMetaObject::invokeMethod(widget,"closeOrCompact") || find("widgetCategoryNavigation")->property("expanded").toBool())return fail("temporary category directory closes before task actions");
+            w.setPreference("widgetShowCompletedInCategory",true);w.changeState(id,w.task(id).value("rowVersion").toLongLong(),"complete");
+        }else if(phase==51){
+            if(w.widgetCompletedCount()!=3 || w.widgetOpenCount()!=0 || !w.firstWidgetTitle().isEmpty())return fail("completed widget projection and pending count");
+            if(!find("widgetCompletedSection") || !click("widgetCompletedSection"))return fail("collapse completed group");
+        }else if(phase==52){
+            if(w.widgetCompletedExpanded() || w.widgetTasks()->rowCount()!=0 || !click("widgetCompletedExpand"))return fail("collapsed completed group preserves its entry");
+        }else if(phase==53){
+            capture(widget,"completed-group");
+            if(!w.widgetCompletedExpanded() || !click("widgetComplete-"+id))return fail("completed checkbox restores pending");
+        }else if(phase==54){
+            if(w.task(id).value("taskStatus")!="OPEN" || w.widgetOpenCount()<1)return fail(QString("restore pending persists: status=%1 count=%2 error=%3 expanded=%4").arg(w.task(id).value("taskStatus").toString()).arg(w.widgetOpenCount()).arg(w.errorText()).arg(find("widgetCategoryNavigation")->property("expanded").toBool()));
+            auto* draft=find("widgetQuickTitle");draft->setProperty("text",QString());draft->setProperty("text",QStringLiteral("维护期间排队保存"));
+            maintenanceObservation=QObject::connect(&w,&TaskWorkspace::stateChanged,widget,[this]{
+                if(!w.backgroundBusy() || queuedDuringMaintenance)return;
+                queuedDuringMaintenance=true;QMetaObject::invokeMethod(widget,"submitTask");
+                queuedSubmissionObserved=!widget->property("queuedQuickSubmit").toMap().isEmpty();
+            });
+            w.setInteractionActive(false);w.refreshClock();wait.restart();
+        }else if(phase==55){
+            int saved=0;for(const auto& task:w.widgetTasks()->items())if(task.title==QStringLiteral("维护期间排队保存"))++saved;
+            if(saved==0 && wait.elapsed()<3000)return {};
+            QObject::disconnect(maintenanceObservation);
+            if(!queuedDuringMaintenance || !queuedSubmissionObserved || saved!=1 || !find("widgetQuickTitle")->property("text").toString().isEmpty())return fail("maintenance submission must queue once and clear only after save");
+            finished=true;return QStringLiteral("DONE");
         }
         ++phase;return {};
     }
@@ -287,6 +327,17 @@ private:
     bool startDrag(const QString& name){
         auto* source=qobject_cast<QQuickItem*>(find("widgetTaskGesture-"+id));auto* target=qobject_cast<QQuickItem*>(find(name));
         if(!source || !target || !source->isVisible() || !target->isVisible())return false;
+        // Return from the temporary navigation overlay before grabbing a task.
+        source->forceActiveFocus(Qt::OtherFocusReason);
+        if(auto* rail=find("widgetCategoryNavigation")){
+            rail->setProperty("transientExpanded",false);
+            if(name.startsWith("widgetShortcut-")){
+                rail->setProperty("peekEntry",QVariant::fromValue(target));
+                auto* extension=qobject_cast<QQuickItem*>(find("widgetCategoryPeek"));
+                if(!extension || !extension->isVisible())return false;
+                target=extension;
+            }
+        }
         const auto at=source->mapToScene(QPointF(source->width()/2,source->height()/2));dropAt=target->mapToScene(QPointF(target->width()/2,target->height()/2));
         pointer(QEvent::MouseMove,at);pointer(QEvent::MouseButtonPress,at);pointer(QEvent::MouseMove,at+QPointF(-24,0));pointer(QEvent::MouseMove,dropAt);return true;
     }
@@ -307,7 +358,8 @@ private:
     void capture(QQuickWindow* window,const QString& name){if(!shot.isEmpty())window->grabWindow().save(shot+"."+name+".png");}
     void capturePopup(QObject* popup,const QString& name){if(auto* item=qvariant_cast<QQuickItem*>(popup->property("contentItem"));item && item->window())capture(item->window(),name);}
     TaskWorkspace& w;WidgetViewModel& c;QQuickWindow* main;QQuickWindow* widget;QString shot,id,key,fromCategory,toCategory,fullCategory;QPointF dropAt;int phase=0,width=0,editCycle=0,saveCycle=0,fixtureCount=0;QElapsedTimer wait;
-    bool observedBackground=false,stableBackground=true;
+    bool finished=false;
+    bool observedBackground=false,stableBackground=true,queuedDuringMaintenance=false,queuedSubmissionObserved=false;
     QMetaObject::Connection maintenanceObservation;
 };
 }

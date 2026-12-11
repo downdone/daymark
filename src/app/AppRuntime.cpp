@@ -73,7 +73,12 @@ bool AppRuntime::start(bool smokeTest, const QString& dataDirectory, const QStri
         directory=m_temporaryData->path();
     } else if(directory.isEmpty()) directory=QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if(directory.isEmpty()){diagnostics::event("startup","directory.unavailable",{},"error");return false;}
-    const auto outcome=m_instance.acquire(directory);
+    m_startup=std::make_unique<StartupController>(smokeTest?QDir(directory).filePath(QStringLiteral("startup-test.ini")):QString());
+    const bool startupProbe=smokeTest && qgetenv("DAYMARK_SMOKE_UI_SLICE")=="startup-silent";
+    if(startupProbe && !m_startup->setHideMainWindow(true))return false;
+    const bool autoStart=QCoreApplication::arguments().contains(QStringLiteral("--autostart"));
+    if(!smokeTest && !restricted)m_startup->refreshRegistration();
+    const auto outcome=m_instance.acquire(directory,!autoStart);
     if(outcome==SingleInstance::Outcome::ActivatedExisting) {diagnostics::event("startup","instance.activated_existing");m_startupExitCode=0;return false;}
     if(outcome==SingleInstance::Outcome::Failed) {
         diagnostics::event("startup","instance.acquire_failed",{},"error");
@@ -98,7 +103,7 @@ bool AppRuntime::start(bool smokeTest, const QString& dataDirectory, const QStri
         if(m_workspace.ready()!=*wasReady){*wasReady=m_workspace.ready();diagnostics::event("workspace","readiness.changed",{{"ready",*wasReady}});}
     });
     QObject::connect(&m_widget,&WidgetViewModel::errorChanged,&m_engine,[this]{if(!m_widget.errorText().isEmpty())diagnostics::event("window","operation.failed",{{"message",m_widget.errorText()}},"warning");});
-    m_startup=std::make_unique<StartupController>(smokeTest?QDir(directory).filePath(QStringLiteral("startup-test.ini")):QString());
+
     m_updates=std::make_unique<UpdateController>(directory,smokeTest);
     m_chrome=std::make_unique<WindowChromeController>(QDir(directory).filePath(QStringLiteral("ui.ini")),!restricted);
     if(smokeTest && smokeProfile==QStringLiteral("object-audit") && !ObjectAuditProbe::seedFixture(QDir(directory).filePath("daymark.sqlite")))return false;
@@ -172,7 +177,7 @@ bool AppRuntime::start(bool smokeTest, const QString& dataDirectory, const QStri
         if(focused && focused->objectName()==QStringLiteral("desktopCalendarWindow") && calendarActions.contains(action)){QMetaObject::invokeMethod(focused,"calendarCommand",Q_ARG(QVariant,QVariant(action)));return;}
         if(window)QMetaObject::invokeMethod(window,"applicationCommand",Q_ARG(QVariant,QVariant(action)));
     });
-    if(!smokeTest && !restricted)m_tray=std::make_unique<DesktopTray>(m_widget,mainWindow);
+    if((!smokeTest || startupProbe) && !restricted)m_tray=std::make_unique<DesktopTray>(m_widget,mainWindow);
     QObject::connect(&m_workspace,&TaskWorkspace::reminderReady,&m_engine,[this](const QString& title,const QString& message){
         if(m_tray)m_tray->notify(title,message);
     });
@@ -210,11 +215,20 @@ bool AppRuntime::start(bool smokeTest, const QString& dataDirectory, const QStri
                 startWorkspace();mainWindow->update();return;
             }
             if(*committed && !*running && m_workspace.ready() && !m_workspace.busy()){
+                m_startup->refreshRegistration();
                 *running=true;mainWindow->contentItem()->setEnabled(true);m_widget.setVisible(m_widget.initialVisible());
                 if(!updateGate->running())qWarning()<<"Update running receipt unavailable";
             }
         },Qt::QueuedConnection);
         QObject::connect(&m_workspace,&TaskWorkspace::operationFinished,&m_engine,[mainWindow](const QString&,bool){mainWindow->update();});
+    }
+    if(autoStart){
+        auto startupFinished=std::make_shared<bool>(false);
+        QObject::connect(&m_workspace,&TaskWorkspace::stateChanged,mainWindow,[this,mainWindow,startupFinished]{
+            if(*startupFinished)return;
+            if(!m_workspace.busy() && !m_workspace.errorText().isEmpty())mainWindow->showNormal();
+            if(m_workspace.ready() || (!m_workspace.busy() && !m_workspace.errorText().isEmpty()))*startupFinished=true;
+        });
     }
     // Restore geometry and load appearance before exposing either window. The
     // QML root stays hidden while the composition root prepares its first scene.
@@ -223,9 +237,20 @@ bool AppRuntime::start(bool smokeTest, const QString& dataDirectory, const QStri
             if(!smokeTest)QMessageBox::critical(nullptr,QObject::tr("Daymark 组件启动失败"),m_widget.errorText());
             QCoreApplication::exit(1);return;
         }
-        mainWindow->setVisible(!preflight);
+        const bool hidden=m_startup->shouldHideMain(QCoreApplication::arguments().contains(QStringLiteral("--autostart")),restricted,m_widget.trayAvailable());
+        mainWindow->setVisible(!preflight && !hidden);
         if(activate&&!preflight)activateSmokeWindow(mainWindow);
     });
+    if(startupProbe){
+        auto* timer=new QTimer(&m_engine);timer->setInterval(25);
+        QObject::connect(timer,&QTimer::timeout,&m_engine,[this,mainWindow,timer]{
+            if(!m_workspace.ready() || m_workspace.busy())return;
+            timer->stop();const bool tray=m_widget.trayAvailable();
+            if(mainWindow->isVisible()==tray){qCritical()<<"Silent startup visibility mismatch";QCoreApplication::exit(3);return;}
+            if(tray){QMetaObject::invokeMethod(mainWindow,"showNormal");mainWindow->requestActivate();if(!mainWindow->isVisible()){QCoreApplication::exit(3);return;}}
+            m_verificationCompleted=true;qInfo()<<"PASS: actual tray="<<tray<<" startup visibility and manual recovery";QCoreApplication::exit(m_qmlWarnings?3:0);
+        });timer->start();QTimer::singleShot(15000,&m_engine,[]{QCoreApplication::exit(3);});return true;
+    }
     m_systemEvents=std::make_unique<SystemEventFilter>([this]{m_workspace.refreshClock();m_widget.normalizeGeometry();if(m_mainState)m_mainState->normalize();});
     QObject::connect(qGuiApp,&QGuiApplication::applicationStateChanged,&m_workspace,[this](Qt::ApplicationState state){if(state==Qt::ApplicationActive)m_systemEvents->requestRefresh();});
 
@@ -308,7 +333,12 @@ bool AppRuntime::start(bool smokeTest, const QString& dataDirectory, const QStri
     if(smokeTest && smokeProfile==QStringLiteral("widget-workflow")) {
         auto test=std::make_shared<WidgetWorkflowProbe>(m_workspace,m_widget,mainWindow,widgetWindow,screenshotPath);
         auto* timer=new QTimer(&m_engine);timer->setInterval(200);
-        QObject::connect(timer,&QTimer::timeout,&m_engine,[this,test,timer]{const auto result=test->advance();if(result.isEmpty())return;timer->stop();if(result=="DONE"){m_verificationCompleted=true;qInfo()<<"PASS: unified widget workflows";QCoreApplication::exit(m_qmlWarnings?3:0);}else{qCritical()<<result;QCoreApplication::exit(3);}});
+        QObject::connect(timer,&QTimer::timeout,&m_engine,[this,test,timer]{const auto result=test->advance();if(result.isEmpty())return;timer->stop();if(result=="DONE"){
+                if(auto* controller=m_engine.incubationController();controller && controller->incubatingObjectCount()>0){
+                    controller->incubateFor(5);timer->start();return;
+                }
+                m_verificationCompleted=true;qInfo()<<"PASS: unified widget workflows";QCoreApplication::exit(m_qmlWarnings?3:0);
+            }else{qCritical()<<result;QCoreApplication::exit(3);}});
         timer->start();QTimer::singleShot(25000,&m_engine,[]{QCoreApplication::exit(3);});return true;
     }
     if(smokeTest && smokeProfile==QStringLiteral("time-input")) {

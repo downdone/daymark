@@ -46,6 +46,15 @@ Result<void> CatalogService::drop(const QString& id,qint64 version,const QString
     const auto valid=validate(source.value);if(!valid.ok())return valid;
     return m_repository.relocate(source.value,targetId,targetVersion,placement,m_clock.nowUtc().toUTC().toString(Qt::ISODateWithMs));
 }
+Result<void> CatalogService::reorder(const QString& kind,const QString& id,qint64 version,const QString& targetId,qint64 targetVersion,bool after)
+{
+    if(id==targetId || (kind!=QStringLiteral("project") && kind!=QStringLiteral("area")))return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("orderInvalid"));
+    const auto source=m_repository.find(kind,id),target=m_repository.find(kind,targetId);
+    if(!source.ok())return {source.error};if(!target.ok())return {target.error};
+    if(source.value.rowVersion!=version || target.value.rowVersion!=targetVersion)return Result<void>::failure(ErrorCode::Conflict,QStringLiteral("conflict"));
+    if(source.value.parentId!=target.value.parentId)return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("orderInvalid"));
+    return m_repository.relocate(source.value,targetId,targetVersion,after?QStringLiteral("after"):QStringLiteral("before"),m_clock.nowUtc().toUTC().toString(Qt::ISODateWithMs));
+}
 Result<void> CatalogService::remove(const QString& kind,const QString& id,qint64 version)
 {return m_repository.remove(kind,id,version,m_clock.nowUtc().toUTC().toString(Qt::ISODateWithMs));}
 Result<void> CatalogService::validateTask(Task& task) const

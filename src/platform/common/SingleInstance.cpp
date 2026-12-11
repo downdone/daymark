@@ -7,7 +7,7 @@
 
 namespace daymark {
 
-SingleInstance::Outcome SingleInstance::acquire(const QString& dataDirectory)
+SingleInstance::Outcome SingleInstance::acquire(const QString& dataDirectory,bool activateExisting)
 {
     if(!QDir().mkpath(dataDirectory))return Outcome::Failed;
     const auto canonical=QDir(dataDirectory).canonicalPath();
@@ -24,7 +24,7 @@ SingleInstance::Outcome SingleInstance::acquire(const QString& dataDirectory)
         for(int attempt=0;attempt<10;++attempt) {
             QLocalSocket socket;socket.connectToServer(name);
             if(socket.waitForConnected(100)) {
-                socket.write("activate\n");
+                socket.write(activateExisting?"activate\n":"background\n");
                 if((socket.bytesToWrite()==0 || socket.waitForBytesWritten(200)) && (socket.bytesAvailable()>0 || socket.waitForReadyRead(300)) && socket.readAll()==QByteArrayLiteral("ok\n"))
                     return Outcome::ActivatedExisting;
             }
@@ -40,8 +40,9 @@ SingleInstance::Outcome SingleInstance::acquire(const QString& dataDirectory)
             const auto readRequest=[this,socket]{
                 if(socket->bytesAvailable()>64) {socket->disconnectFromServer();return;}
                 if(!socket->canReadLine())return;
-                if(socket->readLine()==QByteArrayLiteral("activate\n")) {
-                    emit activationRequested();socket->write("ok\n");socket->flush();
+                const auto request=socket->readLine();
+                if(request==QByteArrayLiteral("activate\n") || request==QByteArrayLiteral("background\n")) {
+                    if(request==QByteArrayLiteral("activate\n"))emit activationRequested();socket->write("ok\n");socket->flush();
                 }
                 socket->disconnectFromServer();
             };

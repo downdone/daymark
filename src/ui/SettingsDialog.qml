@@ -220,8 +220,10 @@ ApplicationWindow {
                         detail:qsTr("小窗标题下的“分类”入口始终可用；今天入口不受此范围影响。")
                         SettingsRow {
                             label:qsTr("分类任务范围")
-                            SettingsComboBox {objectName:"widgetCategoryRangeSetting";Layout.fillWidth:true;Accessible.name:qsTr("小窗分类任务范围");model:[qsTr("全部未完成"),qsTr("仅今天")];currentIndex:root.workspace.widgetCategoryToday?1:0;enabled:root.workspace.ready && !root.workspace.busy;onActivated:{root.workspace.requestWidgetCategoryToday(currentIndex===1);currentIndex=Qt.binding(function(){return root.workspace.widgetCategoryToday?1:0})}}
+                            SettingsComboBox {objectName:"widgetCategoryRangeSetting";Layout.fillWidth:true;Accessible.name:qsTr("小窗分类任务范围");model:[qsTr("全部日期"),qsTr("仅今天")];currentIndex:root.workspace.widgetCategoryToday?1:0;enabled:root.workspace.ready && !root.workspace.busy;onActivated:{root.workspace.requestWidgetCategoryToday(currentIndex===1);currentIndex=Qt.binding(function(){return root.workspace.widgetCategoryToday?1:0})}}
                         }
+                        SettingsToggle {objectName:"widgetShowCompletedSetting";text:qsTr("显示当前分类的已完成任务");checked:!!root.workspace.preferences.widgetShowCompletedInCategory;onClicked:root.workspace.setPreference("widgetShowCompletedInCategory",checked)}
+                        Label {Layout.fillWidth:true;text:qsTr("完成项单独分组；仅今天按任务日期筛选，不是按完成日期。今天入口不受影响。");font.pixelSize:Theme.captionSize;color:Theme.secondary;wrapMode:Text.Wrap}
                         SettingsToggle {objectName:"widgetShowShortcutsSetting";separator:false;text:qsTr("显示分类栏");checked:root.workspace.widgetShowShortcuts;onClicked:root.workspace.setWidgetShowShortcuts(checked)}
                       }
                       SettingsGroup {
@@ -315,6 +317,8 @@ ApplicationWindow {
                         heading:qsTr("启动与关闭")
                         detail:root.startupController.supported ? qsTr("移动程序后需重新开启开机启动。") : qsTr("当前平台暂不支持开机启动。")
                         SettingsToggle {text:qsTr("开机启动（当前用户）");enabled:root.startupController.supported;checked:root.startupController.enabled;onClicked:root.startupController.setEnabled(checked)}
+                        SettingsToggle {objectName:"startupHideMainWindow";text:qsTr("开机启动时隐藏主窗口");enabled:root.startupController.supported && root.startupController.enabled;checked:root.startupController.hideMainWindow;onClicked:root.startupController.setHideMainWindow(checked)}
+                        Label {Layout.fillWidth:true;text:qsTr("仍按设置显示桌面组件，并在托盘运行。");font.pixelSize:Theme.captionSize;color:Theme.secondary;wrapMode:Text.Wrap}
                         SettingsToggle {separator:false;text:qsTr("关闭主窗口到托盘");enabled:root.widgetController.trayAvailable;checked:root.widgetController.closeToTray;onClicked:root.widgetController.setCloseToTray(checked)}
                     }
         Label {visible:root.startupController.errorText.length>0;Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.danger;text:root.startupController.errorText}

@@ -15,6 +15,7 @@ ItemDelegate {
     required property string parentTitle
     required property int taskDepth
     required property int subtaskTotal
+    required property bool isDone
     required property bool isOverdue
     required property bool important
     required property bool pinned
@@ -47,7 +48,7 @@ ItemDelegate {
     function complete() {
         if(!workspace.ready || workspace.busy || completing)return
         actionStarted()
-        completing=workspace.changeState(taskId,rowVersion,"complete")
+        completing=workspace.changeState(taskId,rowVersion,isDone?"reopen":"complete")
         if(!completing && workspace.errorText.length)errorReported(workspace.errorText)
     }
     ListView.onRemove: {
@@ -69,7 +70,7 @@ ItemDelegate {
     Connections {
         target: row.workspace
         function onOperationFinished(operation,success) {
-            if(operation==="complete" && row.completing && !success){row.completing=false;row.errorReported(row.workspace.errorText)}
+            if((operation==="complete" || operation==="reopen") && row.completing){row.completing=false;if(!success)row.errorReported(row.workspace.errorText)}
         }
     }
     implicitHeight: Math.max(Theme.taskRowHeight,body.implicitHeight+8)
@@ -84,7 +85,7 @@ ItemDelegate {
     TaskDragGesture {
         objectName: "widgetTaskGesture-"+row.taskId
         anchors.leftMargin: 36+row.leftPadding
-        enabled: row.workspace.ready && !row.workspace.busy
+        enabled: row.workspace.ready && !row.workspace.busy && !row.isDone
         entry: ({taskId:row.taskId})
         dragDistance: row.workspace.dragDistance
         contextOnRelease: true
@@ -108,7 +109,7 @@ ItemDelegate {
         Drag.active:row.dragging;Drag.source:row;Drag.keys:["daymark-widget-task"];Drag.hotSpot.x:12;Drag.hotSpot.y:row.height/2;Drag.supportedActions:Qt.MoveAction
         Rectangle {
             anchors.fill:parent;visible:row.dragging;color:Theme.content;radius:Theme.rowRadius;border.color:Theme.accent
-            Label {anchors.fill:parent;anchors.margins:8;text:row.title;textFormat:Text.PlainText;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter}
+            Label {anchors.fill:parent;anchors.margins:8;text:row.title+(row.subtaskTotal>0?qsTr("（含%1个子任务）").arg(row.subtaskTotal):"");textFormat:Text.PlainText;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter}
         }
     }
     DropArea {
@@ -132,7 +133,7 @@ ItemDelegate {
             Layout.preferredWidth: 32
             Layout.preferredHeight: Math.max(32,Theme.iconSize+8)
             enabled: row.workspace.ready && !row.workspace.busy && !row.completing
-            Accessible.name: qsTr("完成任务：%1").arg(row.title)
+            Accessible.name: (row.isDone?qsTr("恢复待办：%1"):qsTr("完成任务：%1")).arg(row.title)
             onClicked: row.complete()
             contentItem: Item {
                 implicitWidth: Theme.iconSize;implicitHeight: Theme.iconSize
@@ -140,9 +141,9 @@ ItemDelegate {
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: row.summary.length>0 ? (titleLabel.height-height)/2-completionAction.topPadding : (parent.height-height)/2
                     width: Theme.completionSize;height: width;radius: width/2
-                    color: row.removing ? Theme.accent : "transparent"
-                    border.color: row.removing ? Theme.accent : Theme.secondary
-                    AppIcon {anchors.centerIn: parent;width: Theme.iconSize*2/3;height: width;name: "check";ink: Theme.accentText;visible: row.removing}
+                    color: row.removing || row.isDone ? Theme.accent : "transparent"
+                    border.color: row.removing || row.isDone ? Theme.accent : Theme.secondary
+                    AppIcon {anchors.centerIn: parent;width: Theme.iconSize*2/3;height: width;name: "check";ink: Theme.accentText;visible: row.removing || row.isDone}
                 }
             }
         }
@@ -165,7 +166,7 @@ ItemDelegate {
                     id: titleLabel
                     Layout.fillWidth: true;Layout.minimumWidth: 0
                     text: row.title;textFormat: Text.PlainText;font.pixelSize: Theme.listTitleSize
-                    font.strikeout: row.removing;color: row.removing ? Theme.secondary : Theme.text
+                    font.strikeout: row.removing || row.isDone;color: row.removing || row.isDone ? Theme.secondary : Theme.text
                     elide: Text.ElideRight
                 }
                 AppIcon {visible: row.important;name: "flag";ink: Theme.catalogColor("orange");Layout.preferredWidth: Theme.iconSize;Layout.preferredHeight: Theme.iconSize;Accessible.name: qsTr("特别关注")}

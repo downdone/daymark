@@ -407,6 +407,44 @@ private slots:
         bool switched=false;w.switchSyncDatabase(dir.filePath("other.sqlite"),[&](Result<void> result){switched=result.ok();});QVERIFY(daymark::test::awaitIdle(w));QVERIFY(switched);
         QVERIFY(!w.createActivityTasks(candidates,"inbox",profile));QCOMPARE(w.tasks()->rowCount(),0);
     }
+    void unchangedMaintenanceDoesNotPublishBrowse(){
+        QTemporaryDir dir;TaskWorkspace w;w.start(dir.filePath("quiet.sqlite"));QVERIFY(daymark::test::awaitIdle(w));
+        QSignalSpy browse(&w,&TaskWorkspace::widgetBrowseChanged),reset(w.widgetTasks(),&QAbstractItemModel::modelReset);
+        for(int i=0;i<5;++i){w.maintain();QVERIFY(daymark::test::awaitIdle(w));}
+        QCOMPARE(browse.count(),0);QCOMPARE(reset.count(),0);
+        QSignalSpy finished(&w,&TaskWorkspace::operationFinished);
+        for(int i=0;i<3;++i){finished.clear();w.refreshClock();QTRY_VERIFY(!finished.isEmpty());QVERIFY(daymark::test::awaitIdle(w));}
+        QCOMPARE(browse.count(),0);QCOMPARE(reset.count(),0);
+    }
+    void widgetMoveUndoRejectsSubsequentChanges(){
+        QTemporaryDir dir;TaskWorkspace w;w.start(dir.filePath("move-conflict.sqlite"));QVERIFY(daymark::test::awaitIdle(w));
+        const auto a=addWidgetCategory(w,"A"),b=addWidgetCategory(w,"B");
+        const auto ak=a.value("key").toString(),bk=b.value("key").toString(),profile=w.widgetProfileToken();
+        QVERIFY(w.setWidgetContext(ak));QVERIFY(w.createWidgetTask("parent",ak,false,profile));QVERIFY(daymark::test::awaitIdle(w));
+        const auto id=w.widgetTasks()->taskIdAt(0);QVERIFY(w.createSubtask("child",id));QVERIFY(daymark::test::awaitIdle(w));
+        const auto child=w.subtaskChoices(id).first().toMap().value("taskId").toString();
+        QVERIFY(w.moveWidgetTaskToCategory(id,w.task(id).value("rowVersion").toLongLong(),bk,profile));QVERIFY(daymark::test::awaitIdle(w));
+        QVERIFY(w.saveDetails(child,w.task(child).value("rowVersion").toLongLong(),{{"notes","later change"}}));QVERIFY(daymark::test::awaitIdle(w));
+        const auto parentBefore=w.task(id),childBefore=w.task(child);
+        QVERIFY(w.undoWidgetMove());QVERIFY(daymark::test::awaitIdle(w));
+        QVERIFY(!w.errorText().isEmpty());QCOMPARE(w.task(id),parentBefore);QCOMPARE(w.task(child),childBefore);
+        QCOMPARE(w.task(child).value("projectId"),b.value("id"));
+    }
+    void completedWidgetAndMoveUndo(){
+        QTemporaryDir dir;TaskWorkspace w;w.start(dir.filePath("widget-extra.sqlite"));QVERIFY(daymark::test::awaitIdle(w));
+        const auto a=addWidgetCategory(w,"A"),b=addWidgetCategory(w,"B");const auto ak=a.value("key").toString(),bk=b.value("key").toString(),profile=w.widgetProfileToken();
+        QVERIFY(w.setWidgetContext(ak));QVERIFY(w.createWidgetTask("one",ak,false,profile));QVERIFY(daymark::test::awaitIdle(w));const auto id=w.widgetTasks()->taskIdAt(0);
+        QVERIFY(w.createSubtask("child",id));QVERIFY(daymark::test::awaitIdle(w));const auto child=w.subtaskChoices(id).first().toMap().value("taskId").toString();
+        QVERIFY(!w.moveWidgetTaskToCategory(child,w.task(child).value("rowVersion").toLongLong(),bk,profile));
+        QVERIFY(w.moveWidgetTaskToCategory(id,w.task(id).value("rowVersion").toLongLong(),bk,profile));QVERIFY(daymark::test::awaitIdle(w));QCOMPARE(w.task(child).value("projectId"),b.value("id"));QVERIFY(w.canUndoWidgetMove());
+        QVERIFY(w.undoWidgetMove());QVERIFY(daymark::test::awaitIdle(w));QCOMPARE(w.task(id).value("projectId"),a.value("id"));QCOMPARE(w.task(child).value("projectId"),a.value("id"));QVERIFY(!w.canUndoWidgetMove());
+        QVERIFY(w.moveWidgetTaskToCategory(child,w.task(child).value("rowVersion").toLongLong(),bk,profile,true));QVERIFY(daymark::test::awaitIdle(w));QCOMPARE(w.task(child).value("parentTaskId").toString(),QString());
+        QVERIFY(w.undoWidgetMove());QVERIFY(daymark::test::awaitIdle(w));QCOMPARE(w.task(child).value("parentTaskId").toString(),id);
+        QVERIFY(w.changeState(id,w.task(id).value("rowVersion").toLongLong(),"complete"));QVERIFY(daymark::test::awaitIdle(w));QCOMPARE(w.widgetTasks()->rowCount(),0);
+        QVERIFY(w.setPreference("widgetShowCompletedInCategory",true));QVERIFY(w.widgetCompletedCount()>0);QCOMPARE(w.widgetOpenCount(),0);
+        w.setWidgetCompletedExpanded(false);QCOMPARE(w.widgetTasks()->rowCount(),0);QVERIFY(w.widgetCompletedCount()>0);w.setWidgetCompletedExpanded(true);QVERIFY(w.widgetTasks()->rowCount()>0);
+        QVERIFY(w.setWidgetContext("today"));QCOMPARE(w.widgetCompletedCount(),0);
+    }
     void widgetCategoryDropIsAtomicAndKeepsTaskProperties() {
         QTemporaryDir dir;const auto path=dir.filePath("widget-drop.sqlite");TaskWorkspace w;w.start(path);QVERIFY(daymark::test::awaitIdle(w));
         const auto a=addWidgetCategory(w,"Source"),b=addWidgetCategory(w,"Target"),nested=addWidgetCategory(w,"Nested",b.value("id").toString());
@@ -426,7 +464,7 @@ private slots:
         const auto after=w.task(parent);QCOMPARE(after.value("projectId"),nested.value("id"));QCOMPARE(w.task(child).value("projectId"),nested.value("id"));QCOMPARE(w.task(child).value("parentTaskId").toString(),parent);
         for(const auto& field:{"startOn","deadlineOn","remindAtUtc","pinned","important","todayFocus"})QCOMPARE(after.value(field),before.value(field));
         QCOMPARE(w.widgetContext(),QString("today"));QVERIFY(w.setWidgetContext(target));
-        QVERIFY(w.moveWidgetTaskToCategory(child,w.task(child).value("rowVersion").toLongLong(),source,profile));QVERIFY(daymark::test::awaitIdle(w));QVERIFY(w.task(child).value("parentTaskId").toString().isEmpty());QCOMPARE(w.task(parent).value("projectId"),nested.value("id"));QCOMPARE(w.widgetContext(),target);
+        QVERIFY(w.moveWidgetTaskToCategory(child,w.task(child).value("rowVersion").toLongLong(),source,profile,true));QVERIFY(daymark::test::awaitIdle(w));QVERIFY(w.task(child).value("parentTaskId").toString().isEmpty());QCOMPARE(w.task(parent).value("projectId"),nested.value("id"));QCOMPARE(w.widgetContext(),target);
         bool switched=false;w.switchSyncDatabase(dir.filePath("other.sqlite"),[&](Result<void> result){switched=result.ok();});QVERIFY(daymark::test::awaitIdle(w));QVERIFY(switched);QVERIFY(!w.moveWidgetTaskToCategory(parent,version,target,profile));
     }
     void activityDateOnlyRangeSurvivesConfirmation() {

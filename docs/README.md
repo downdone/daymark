@@ -101,3 +101,5 @@
 | 测试分层与责任 | [测试方法](testing-method.md) |
 | 许可与再分发 | [第三方说明](third-party-notices.md) |
 | 文档结构调整计划 | [梳理方案](design/docs-restructure-plan.md) |
+
+小窗索引签与后续反馈设计：[WGT-10／START-02](design/widget-compact-navigation-and-startup.md)。

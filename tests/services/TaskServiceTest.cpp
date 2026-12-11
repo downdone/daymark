@@ -67,6 +67,22 @@ private slots:
         QVERIFY(select("tag-b","elsewhere").isEmpty());
         QVERIFY(select("tag-a","root","missing").isEmpty());
     }
+    void widgetCompletedRangeAndPaging(){
+        const QDate today(2026,12,8);QList<Task> items;
+        Task open;open.id="open";open.title="open";open.projectId="a";open.projectStatus="OPEN";open.projectPlanning="ACTIVE";open.planningState="ACTIVE";open.startOn=today;items.append(open);
+        for(int i=0;i<125;++i){auto done=open;done.id=QString("done-%1").arg(i,3,10,QChar('0'));done.status="COMPLETED";done.completedAtUtc=QString("2026-12-08T%1:00:00.000Z").arg(i%24,2,10,QChar('0'));items.append(done);}
+        auto future=items.last();future.id="future";future.startOn=today.addDays(1);items.append(future);
+        auto deleted=items.last();deleted.id="deleted";deleted.deletedAtUtc="2026-12-08T00:00:00Z";items.append(deleted);
+        auto other=items.last();other.id="other";other.deletedAtUtc.clear();other.projectId="b";items.append(other);
+        int total=0;auto page=QueryService::selectWidget(items,"project:a",true,today,true,100,&total);
+        QCOMPARE(total,125);QCOMPARE(page.size(),101);QCOMPARE(page.first().id,QString("open"));
+        for(qsizetype i=1;i<page.size();++i)QCOMPARE(page[i].status,QString("COMPLETED"));
+        QCOMPARE(QueryService::selectWidget(items,"project:a",true,today,true,0,&total).size(),1);QCOMPARE(total,125);
+        QCOMPARE(QueryService::selectWidget(items,"project:a",false,today,true,200,&total).size(),127);QCOMPARE(total,126);
+        QCOMPARE(QueryService::selectWidget(items,"today",false,today,true,200,&total).size(),1);QCOMPARE(total,0);
+        QCOMPARE(QueryService::selectWidget(items,"project:a",false,today).size(),1);
+        QVERIFY(QueryService::selectWidget(items,"all",false,today,true,100,&total).isEmpty());QCOMPARE(total,0);
+    }
     void widgetCategoryRangeUsesCanonicalOwnershipAndToday()
     {
         const QDate today(2026,11,5);QList<Task> tasks;

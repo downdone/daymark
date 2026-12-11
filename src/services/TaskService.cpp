@@ -167,8 +167,22 @@ QList<Task> QueryService::visibleHierarchy(QList<Task> output,const QSet<QString
     return tree;
 }
 
-QList<Task> QueryService::selectWidget(const QList<Task>& tasks,const QString& context,bool todayOnly,const QDate& today)
+QList<Task> QueryService::selectWidget(const QList<Task>& tasks,const QString& context,bool todayOnly,const QDate& today,bool includeCompleted,int completedLimit,int* completedTotal)
 {
+    if(completedTotal)*completedTotal=0;
+    if(context!=QStringLiteral("today") && !((context.startsWith(QStringLiteral("project:")) && context.size()>8) || (context.startsWith(QStringLiteral("area:")) && context.size()>5)))return {};
+    if(includeCompleted && context!=QStringLiteral("today")){
+        auto open=selectWidget(tasks,context,todayOnly,today);
+        QList<Task> done;
+        for(const auto& task:tasks){
+            if(task.status!=QStringLiteral("COMPLETED"))continue;
+            auto candidate=task;candidate.status=QStringLiteral("OPEN");
+            if(inView(candidate,context,today) && (!todayOnly || inView(candidate,QStringLiteral("today"),today)))done.append(task);
+        }
+        std::sort(done.begin(),done.end(),[](const Task& a,const Task& b){return a.completedAtUtc==b.completedAtUtc?a.id<b.id:a.completedAtUtc>b.completedAtUtc;});
+        if(completedTotal)*completedTotal=done.size();
+        open.append(done.mid(0,qMax(0,completedLimit)));return open;
+    }
     if(context==QStringLiteral("today"))return select(tasks,context,today,{},false,{},0,0,{}, {},true,true);
     if((!context.startsWith(QStringLiteral("project:")) || context.size()==8) &&
        (!context.startsWith(QStringLiteral("area:")) || context.size()==5))return {};

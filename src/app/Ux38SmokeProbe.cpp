@@ -34,7 +34,7 @@ Ux38SmokeProbe::Ux38SmokeProbe(TaskWorkspace& workspace,WidgetViewModel& control
         if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="widget-actions")m_stage=220;
         if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="brand")m_stage=250;
         if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="update-settings")m_stage=250;
-        if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="categories")m_stage=260;
+        if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="categories" || qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs")m_stage=260;
         m_wait.start();
     }
 QObject* Ux38SmokeProbe::find(QObject* root,const QString& name) const {
@@ -1219,8 +1219,53 @@ QString Ux38SmokeProbe::advanceCategories()
         m_workspace.setView("all");m_workspace.setSearch("ux77-main-filter-no-match");
         if(!m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("产品工作")}}))return fail("root category fixture");
     }
-    if(m_stage==261){const auto root=category(QStringLiteral("产品工作"));m_categoryRoot=root.value("key").toString();if(m_categoryRoot.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("版本交付")},{"parentId",root.value("id")}}))return fail("child category fixture");}
+    if(m_stage==261){
+        auto* rail=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryNavigation"));
+        auto* list=qobject_cast<QQuickItem*>(find(m_widget,"widgetTasks"));
+        if(!list)list=qobject_cast<QQuickItem*>(input);
+        if(!rail || m_controller.panelSidebarWidth()>60)return fail("compact index rail width");
+        const auto before=list->mapToScene(QPointF());
+        const auto rootKey=category(QStringLiteral("产品工作")).value("key").toString();
+        auto* source=qobject_cast<QQuickItem*>(find(m_widget,"widgetShortcut-"+rootKey));
+        auto* peek=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryPeek"));
+        if(!source || !peek)return fail("single index source and extension");
+        rail->setProperty("peekEntry",QVariant::fromValue(source));
+        if(rail->property("expanded").toBool() || rail->width()>60 || !peek->isVisible() ||
+           peek->width()<=source->width() || peek->height()!=source->height() ||
+           peek->mapToScene(QPointF()).y()!=source->mapToScene(QPointF()).y() ||
+           list->mapToScene(QPointF())!=before || peek->property("contextKey")!=source->property("contextKey"))
+            return fail("single index extends at the same row without moving content");
+        if(!capture(m_widget,"index-single-light"))return fail("single index capture");
+        rail->setProperty("peekEntry",QVariant::fromValue<QQuickItem*>(nullptr));
+        rail->setProperty("transientExpanded",true);
+        if(!rail->property("expanded").toBool() || rail->width()<140 || list->mapToScene(QPointF())!=before)
+            return fail("index overlay expands without moving task content");
+        if(!capture(m_widget,"index-tabs-expanded-light"))return fail("index overlay capture");
+        rail->setProperty("transientExpanded",false);
+        const auto root=category(QStringLiteral("产品工作"));m_categoryRoot=root.value("key").toString();if(m_categoryRoot.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("版本交付")},{"parentId",root.value("id")}}))return fail("child category fixture");}
     if(m_stage==262){m_categoryChild=category(QStringLiteral("版本交付")).value("key").toString();if(m_categoryChild.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("生活安排")}}))return fail("other category fixture");}
+    if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs" && m_stage==263){
+        auto* rail=find(m_widget,"widgetCategoryNavigation");
+        qobject_cast<QQuickItem*>(find(m_widget,"widgetTasks"))->forceActiveFocus();
+        QMetaObject::invokeMethod(rail,"cancelPeek");
+        rail->setProperty("transientExpanded",false);
+        if(!capture(m_widget,"index-compact-light"))return fail("compact index capture");
+        m_workspace.setThemeMode(2);m_workspace.setTextScale(2);
+        ++m_stage;return {};
+    }
+    if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs" && m_stage==264){
+        auto* rail=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryNavigation"));
+        auto* source=qobject_cast<QQuickItem*>(find(m_widget,"widgetShortcut-"+m_categoryChild));
+        auto* peek=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryPeek"));
+        if(!rail || !source || !peek)return fail("dark index fixture");
+        rail->setProperty("peekEntry",QVariant::fromValue(source));
+        if(rail->width()!=56 || peek->height()!=source->height() ||
+           peek->mapToScene(QPointF(peek->width(),0)).x()>m_widget->width())return fail("dark large index boundary");
+        if(!capture(m_widget,"index-single-dark-200"))return fail("dark index capture");
+        rail->forceActiveFocus();key(m_widget,Qt::Key_Escape);
+        if(rail->property("peekEntry").value<QObject*>() || rail->property("expanded").toBool())return fail("Escape dismisses single index");
+        m_main->show();m_stage=295;return "DONE";
+    }
     if(m_stage==263){
         m_categoryOther=category(QStringLiteral("生活安排")).value("key").toString();
         const auto favorites=m_workspace.widgetShortcuts();for(const auto& value:favorites)m_workspace.setWidgetShortcut(value.toMap().value("key").toString(),false);
@@ -1283,7 +1328,11 @@ QString Ux38SmokeProbe::advanceCategories()
         if(m_workspace.widgetContext()!=m_categoryOther || m_workspace.widgetTasks()->rowCount()!=0 || !capture(m_widget,"categories-empty-light"))return fail("empty category retains context");
         m_controller.selectForm(1);m_controller.setFormEnabled(0,false);
     }
-    if(m_stage==279){if(!m_controller.mini() || find(m_widget,"widgetMiniTitle")->property("text").toString()!=QStringLiteral("该分类暂无未完成任务"))return fail("Mini shares selected empty category");click("miniMore");}
+    if(m_stage==279){
+        if(!m_controller.mini() || find(m_widget,"widgetMiniTitle")->property("text").toString()!=QStringLiteral("该分类暂无未完成任务"))return fail("Mini shares selected empty category");
+        qInfo()<<"Category Mini menu backend"<<find(m_widget,"widgetMenu")->property("popupType")<<"motion"<<m_widget->property("motionInputBlocked");
+        click("miniMore");qInfo()<<"Category Mini menu click returned";
+    }
     if(m_stage==280){
         auto* menu=find(m_widget,"widgetMenu");auto* content=qobject_cast<QQuickItem*>(menu->property("contentItem").value<QObject*>());if(!menu->property("visible").toBool() || !content || !content->window())return fail("compact category menu available with Panel disabled");
         content->window()->requestActivate();content->forceActiveFocus(Qt::PopupFocusReason);
@@ -1329,7 +1378,9 @@ QString Ux38SmokeProbe::advanceCategories()
             return result.toMap();
         };
         if(m_stage==286){
-            if (!name || !name->property("truncated").toBool() || m_controller.panelSidebarWidth()!=192) {
+            auto* rail=find(m_widget,"widgetCategoryNavigation");
+            rail->setProperty("transientExpanded",true);
+            if (!name || !name->property("truncated").toBool() || m_controller.panelSidebarWidth()!=56 || rail->property("width").toReal()<=56) {
                 if(m_wait.elapsed()<1600)return {};
                 return fail("long category uses new text budget and truncates at 200 percent");
             }

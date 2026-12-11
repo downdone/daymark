@@ -15,7 +15,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             if (value == L"--data-dir" && i + 1 < count) {
                 arguments.push_back(value);
                 arguments.push_back(values[++i]);
-            } else if (value == L"--help" || value == L"--version")
+            } else if (value == L"--help" || value == L"--version" || value == L"--autostart")
                 arguments.push_back(value);
             else {
                 LocalFree(values);

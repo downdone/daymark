@@ -52,6 +52,12 @@ int main(int argc, char* argv[])
     QCoreApplication::setApplicationName(QStringLiteral("Daymark"));
     QCoreApplication::setOrganizationName(QStringLiteral("Daymark"));
     LogSession logs(argc,argv);
+    // Category geometry/keyboard fixtures exercise the Qt window fallback.
+    // Select it before QML creates any native menu handles; changing popupType
+    // afterwards can leave a cached Win32 TrackPopupMenu inside this fixture.
+    const auto menuFixture=qgetenv("DAYMARK_SMOKE_UI_SLICE");
+    bool desktopProbe=false;for(int i=1;i<argc;++i)if(QByteArray(argv[i])=="--desktop-surfaces-smoke")desktopProbe=true;
+    if(desktopProbe && (menuFixture=="categories" || menuFixture=="index-tabs"))QCoreApplication::setAttribute(Qt::AA_DontUseNativeMenuWindows);
     QApplication app(argc, argv);
     auto interfaceFont=QFontDatabase::systemFont(QFontDatabase::GeneralFont);
 #ifdef Q_OS_WIN
@@ -85,6 +91,7 @@ int main(int argc, char* argv[])
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Daymark %1 — offline tasks and calendar").arg(QCoreApplication::applicationVersion()));
+    parser.addOption({QStringLiteral("autostart"),QStringLiteral("Start from the current user login item.")});
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addOption({QStringLiteral("update-preflight"),QStringLiteral("Validate a downloaded payload using only temporary synthetic data.")});

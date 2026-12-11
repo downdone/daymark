@@ -111,15 +111,15 @@ Result<void> CatalogRepository::relocate(const CatalogItem& item,const QString& 
 {
     ScopedTransaction writeScope(m_db);if(!writeScope.active())return Result<void>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));
     auto rollback=[&](const Error& error){writeScope.rollback();return Result<void>{error};};
-    const auto target=find(QStringLiteral("project"),targetId);if(!target.ok())return rollback(target.error);
+    const auto target=find(item.kind,targetId);if(!target.ok())return rollback(target.error);
     if(target.value.rowVersion!=targetVersion)return rollback({ErrorCode::Conflict,QStringLiteral("conflict")});
     const auto saved=save(item,now);if(!saved.ok())return rollback(saved.error);
     const auto entries=all();if(!entries.ok())return rollback(entries.error);
     QList<CatalogItem> siblings;int insertion=-1;
-    for(const auto& current:entries.value)if(current.kind==QStringLiteral("project") && current.parentId==item.parentId && current.id!=item.id){if(current.id==targetId)insertion=siblings.size();siblings.append(current);}
+    for(const auto& current:entries.value)if(current.kind==item.kind && current.parentId==item.parentId && current.id!=item.id){if(current.id==targetId)insertion=siblings.size();siblings.append(current);}
     if(placement==QStringLiteral("inside"))insertion=siblings.size();else if(insertion<0)return rollback({ErrorCode::ValidationError,QStringLiteral("orderInvalid")});else if(placement==QStringLiteral("after"))++insertion;
     siblings.insert(insertion,saved.value);int order=0;
-    for(const auto& current:siblings){QSqlQuery query(m_db);query.prepare(QStringLiteral("UPDATE projects SET sort_order=?,updated_at_utc=?,row_version=row_version+1 WHERE id=? AND row_version=? AND deleted_at_utc IS NULL"));query.addBindValue(order++);query.addBindValue(now);query.addBindValue(current.id);query.addBindValue(current.rowVersion);
+    for(const auto& current:siblings){QSqlQuery query(m_db);query.prepare(QStringLiteral("UPDATE %1 SET sort_order=?,updated_at_utc=?,row_version=row_version+1 WHERE id=? AND row_version=? AND deleted_at_utc IS NULL").arg(tableFor(item.kind)));query.addBindValue(order++);query.addBindValue(now);query.addBindValue(current.id);query.addBindValue(current.rowVersion);
         if(!query.exec())return rollback({ErrorCode::PersistenceError,QStringLiteral("databaseWrite")});if(query.numRowsAffected()!=1)return rollback({ErrorCode::Conflict,QStringLiteral("conflict")});}
     if(!writeScope.commit())return rollback({ErrorCode::PersistenceError,QStringLiteral("databaseWrite")});return {};
 }

@@ -9,6 +9,19 @@ using namespace daymark;
 class CatalogServiceTest:public QObject {
     Q_OBJECT
 private slots:
+    void sameLevelDropReordersAtomically(){
+        QTemporaryDir dir;SqliteDatabase db;QVERIFY(db.open(dir.filePath("rank.sqlite")).ok());SystemClock clock;CatalogRepository repo(db.connection());CatalogService service(repo,clock);
+        for(const QString kind:{QString("project"),QString("area")}){
+            auto make=[&](const QString& name,const QString& parent=QString()){CatalogItem t;t.kind=kind;t.title=name;t.parentId=parent;return service.save(t).value;};
+            const auto a=make("A"),b=make("B"),c=make("C");
+            QVERIFY(service.reorder(kind,c.id,c.rowVersion,a.id,a.rowVersion,false).ok());
+            QStringList order;for(const auto& entry:repo.all().value)if(entry.kind==kind)order.append(entry.id);QVERIFY(order.indexOf(c.id)<order.indexOf(a.id));
+            const auto before=repo.find(kind,b.id).value;
+            QVERIFY(!service.reorder(kind,b.id,before.rowVersion,a.id,a.rowVersion,true).ok());
+            QCOMPARE(repo.find(kind,b.id).value.rowVersion,before.rowVersion);
+            if(kind=="project"){const auto child=make("child",a.id);QVERIFY(!service.reorder(kind,child.id,child.rowVersion,b.id,before.rowVersion,true).ok());QCOMPARE(repo.find(kind,child.id).value.parentId,a.id);}
+        }
+    }
     void schemaFourCategoriesUpgradeWithBackupAndCollisionRollback() {
         QTemporaryDir dir;{SqliteDatabase init;QVERIFY(init.open(dir.filePath(QStringLiteral("resources.sqlite"))).ok());}
         for(const bool collision:{false,true}) {
