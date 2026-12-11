@@ -161,7 +161,9 @@ WGT-10C2 最终精修：短名称按文字自然宽度延展，上限192 DIP随�
 - 已通过的截图、CTest、原生启动与拖放入口见 PROGRESS。真实注销／登录、物理透明合成的长时频闪、第二设备同步和 macOS 是独立平台验收，不能由隔离测试替代。
 
 
-## 14 4.2.0发行收尾：既有根入口兼容
+## 14 4.2.x发行收尾：既有根入口兼容
+
+本节取代§13关于必须更新固定根的实施前边界。完整包包含新版根入口；在线升级沿既有签名工具分派，不要求替换固定根。
 
 旧固定bootstrap不接受--autostart，已明确不能让用户在线更新后写入无法运行的Run项。复用既有签名原生工具链：CLI capabilities返回经nativeTool校验的autostart_entry；StartupController仅接受安装根或update-state/tools单级版本目录中的daymark-updater.exe，Run指向该工具并带--autostart。原生updater该参数仅调用Engine::launch，不创建更新UI，Engine签名、恢复与资料检查保持。旧根CLI已有capabilities转发机制，因而无需更改旧固定根。后续应用启动时仅对同一安装原已启用的启动项重新解析当前工具并刷新路径，禁用项及其他安装不改；避免清理旧版本工具后启动项失效。未托管开发版仍用自身--autostart。
 

@@ -1,13 +1,23 @@
 # Daymark 当前进度
 
-## 4.2.1完成反馈修复与发行（2026-12-11）
+## 4.2.1 Windows已发布（2026-12-11）
 
-4.2.0正式候选48734637994完整CTest为54/55，desktop_surfaces在UX38阶段13完成退场反馈失败，其余54项（含新的widget_workflow和分类导航）通过。定位：新增完成项保留逻辑在operationFinished成功时过早清除completing；ListView延后派发onRemove时便不再启动原退场动画。改为仅失败或任务仍留在小窗投影时清除；移出列表的行保留标记直到退场，新增详细诊断不放宽断言。4.2.0公开标签保持不变，修复递增4.2.1。修复后本地Release构建、QML lint和desktop_surfaces／widget_workflow／desktop_rendering三项相关回归3/3 PASS（84.19秒）；版本元数据单独递增，4.2.1精确版本将由新正式候选完整构建和测试。
+[发行页](https://github.com/downdone/daymark/releases/tag/v4.2.1)已公开Windows x64安装包、便携ZIP、散列与签名更新清单。注释标签及运行源码固定为`8a262d70445b0f657fae48ecb36b7004572c05d3`。本轮五项需求均已实现：开机静默选项、分类同级拖排、任务跨分类拖放／脱离确认及撤销、紧凑索引签单行延展、分类已完成分组／分页／恢复。无变化维护与同日分钟检查不再反复刷新列表；完成行退场与保留后恢复的状态分开处理。
+
+[Windows正式候选](https://github.com/downdone/daymark/actions/runs/48738611527)完整CTest **55/55 PASS（546.91秒）**，额外生命周期4/4、QML lint、目录／打包门禁通过。[账号与同步](https://github.com/downdone/daymark/actions/runs/48738610708)通过。[签名与公开验收](https://github.com/downdone/daymark/actions/runs/48741379932)的sign、validate、publish、verify-installer、verify-update全部PASS。独立Windows确认清理SDK环境、真实窗口及本地Qt/CRT；匿名安装实测运行中取消／确认强关修复、Unicode／空格路径、迁移备份、清理及卸载保留资料。匿名生产Qt **4.1.3→4.2.1**自动准备、保存退出重启、持久提交／RUNNING、旧EXE清理、未知／修改文件与合成SQLite保留均通过，schema12不变，无fixture配置覆盖。
+
+便携ZIP SHA-256：`a27463e593e1a8f61413a00aa57576261e8050e20b1eb18918d62e2db364931c`；安装包SHA-256：`8c1977219a7b2db00b487fee3e55db0ee86d5d1f63f6c0bf56766ef02c43cba4`，均与公开资产digest一致。4.2.0只保留源码和失败候选，不覆盖标签或补发其二进制。
+
+本地原生分类全链、Win32菜单专项、静默首帧／唤醒、签名原生开机入口和退出孵化收尾已验证，原stage280菜单及销毁创建警告边界已闭合。测试后端与产品原生菜单的区别见下方收尾记录。长期物理透明合成频闪、真实注销登录、混合DPI／多屏／读屏及macOS仍未实机验收；不把回归与合成测试当作这些场景通过。项目自签名不具有Windows公共发布者信任。
+
+## 4.2.1完成反馈修复记录（2026-12-11）
+
+4.2.0正式候选48734637994完整CTest为54/55，desktop_surfaces在UX38阶段13完成退场反馈失败，其余54项（含新的widget_workflow和分类导航）通过。定位：新增完成项保留逻辑在operationFinished成功时过早清除completing；ListView延后派发onRemove时便不再启动原退场动画。改为仅失败或任务仍留在小窗投影时清除；移出列表的行保留标记直到退场，新增详细诊断不放宽断言。4.2.0公开标签保持不变，修复递增4.2.1。修复后本地Release构建、QML lint和desktop_surfaces／widget_workflow／desktop_rendering三项相关回归3/3 PASS（84.19秒）；版本元数据单独递增，4.2.1精确版本的完整构建测试结果见本页发行记录。
 
 补充4.2.0开机签名入口的隔离端到端证据：临时签名seed与索引、capabilities解析入口、原生updater --autostart实际启动托管测试程序通过，未修改真实Run项。此结果验证原生入口，不冒充真实OS登录或生产更新通过。
 
 
-## 4.2.0收尾与发行进行中（2026-12-11）
+## 4.2.0实施与候选记录（未发布二进制，2026-12-11）
 
 用户授权完整收尾后发布。4.2.0新增静默开机、分类拖排、任务跨分类移动／撤销、单签延展及当前分类完成项，schema12／网络协议不变。已按设计§14补签名updater的--autostart入口与CLI能力回报，在线升级保留旧根入口时不依赖新bootstrap参数；升级提交后刷新同一安装已启用的Run项。资料/签名/恢复检查保持。
 
