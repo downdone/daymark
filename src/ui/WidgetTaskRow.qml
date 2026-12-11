@@ -70,7 +70,13 @@ ItemDelegate {
     Connections {
         target: row.workspace
         function onOperationFinished(operation,success) {
-            if((operation==="complete" || operation==="reopen") && row.completing){row.completing=false;if(!success)row.errorReported(row.workspace.errorText)}
+            if((operation==="complete" || operation==="reopen") && row.completing){
+                // A removed delegate can receive this signal before ListView
+                // delivers onRemove. Preserve its pending removal animation;
+                // retained completed rows must immediately allow reopening.
+                if(!success || row.workspace.widgetTaskIndex(row.taskId)>=0)row.completing=false
+                if(!success)row.errorReported(row.workspace.errorText)
+            }
         }
     }
     implicitHeight: Math.max(Theme.taskRowHeight,body.implicitHeight+8)
