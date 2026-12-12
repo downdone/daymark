@@ -1,8 +1,12 @@
 # Daymark 当前进度
 
-## 4.3.0 Windows 发布复核（2026-12-12）
+## 4.3.0 Windows 已发布（2026-12-12）
 
-复看原生浅色、深色焦点及 224 DIP／200% 窄窗截图。标准书签维持 24 DIP 可见高度、32 DIP 操作区及 4 DIP 行距，文字扩到 200% 时等比放宽阅读空间并增高行框。中性色承托、分类短色标及无框纸面与 Daymark 的任务优先层级一致。视觉自审通过，进入 4.3.0 Windows 签名候选与公开安装／升级门禁。
+复看原生浅色、深色焦点及 224 DIP／200% 窄窗截图。标准书签维持 24 DIP 可见高度、32 DIP 操作区及 4 DIP 行距。文字放大时行框适当增高，窄窗优先保留任务阅读空间。中性色承托、分类短色标及无框纸面与 Daymark 的任务优先层级一致。视觉自审通过。
+
+[4.3.0 发行页](https://github.com/downdone/daymark/releases/tag/v4.3.0)已公开 Windows x64 签名安装包、便携 ZIP、校验值及签名更新清单。标签对应提交 `15511d5bc256e3bf67ea146633b4ab6da889831d`。[正式 Windows 候选](https://github.com/downdone/daymark/actions/runs/48928556422)的 CTest **55/55 PASS（533 秒）**，无失败或跳过，QML lint 与打包门禁通过。[签名发布流程](https://github.com/downdone/daymark/actions/runs/48930508557)的签名、独立部署、发布、匿名安装与从 4.2.1 的公开在线升级均通过。
+
+GitHub 公开资产 SHA-256：安装包 `fc5fc6e8ad0e3413098ad20f52a9acb07855702f2dec5185e93d40a0d0966ef3`，便携包 `b1babdef599e4ae2f68c2f6d82b259440a82a9c47d5e5e868be2a801350d46ed`。沿用 schema 12 和现有同步协议。物理混合 DPI、多屏、读屏、触控、长时间暗色合成与 macOS 的实机验证边界仍适用。
 
 ## WGT-12 书签比例、间距与品牌复核（2026-12-12）
 

@@ -1,6 +1,6 @@
 # 当前状态
 
-最新Windows正式发行是[Daymark 4.2.1](https://github.com/downdone/daymark/releases/tag/v4.2.1)，安装包、便携包及在线更新均已公开。新增静默开机、小窗分类拖排／紧凑索引签、任务跨分类移动与撤销、分类完成项，并修复无效刷新与完成退场反馈。正式候选完整CTest55/55、签名／独立部署、匿名安装和4.1.3→4.2.1实际在线升级全部通过。沿用schema12、现有同步协议和Qt6.10.3；真实物理桌面长时合成及未覆盖平台的边界只维护在[PROGRESS](PROGRESS.md)。
+最新 Windows 正式发行是 [Daymark 4.3.0](https://github.com/downdone/daymark/releases/tag/v4.3.0)，已公开安装包、便携包及在线更新。新书签支持向左展开、拖排、分类配色及本机简称。正式候选 CTest 55/55，签名、独立部署、匿名安装和 4.2.1 → 4.3.0 在线升级全部通过。沿用 schema 12、现有同步协议和 Qt 6.10.3。实机边界见 [PROGRESS](PROGRESS.md)。
 
 以下为历史状态，不代表当前发行。
 
