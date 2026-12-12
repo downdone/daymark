@@ -31,7 +31,7 @@ public:
             id=w.widgetTasks()->taskIdAt(0);if(id.isEmpty())return fail("fixture task");
             if(find("widgetCompletedSection"))return fail("Today must not display a completed group");
             if(c.panelSidebarWidth()==0)return fail("category rail did not expand");
-            width=c.panelRect().width()-c.panelSidebarWidth();
+            width=c.panelRect().width();
             if(!QMetaObject::invokeMethod(widget,"openSmallTask",Q_ARG(QVariant,id),Q_ARG(QVariant,QVariant::fromValue(find("widgetMore")))))return fail("open inspector");
         }else if(phase==2){
             if(!inspector->property("visible").toBool())return fail("inspector not visible");
@@ -81,7 +81,7 @@ public:
             QVariant result;QMetaObject::invokeMethod(widget,"verifyLayout",Q_RETURN_ARG(QVariant,result));if(result.toString()!="PASS")return fail(result.toString());
             capture(widget,"dark-200");w.setWidgetShowShortcuts(false);
         }else if(phase==14){
-            if(c.panelSidebarWidth()!=0 || c.panelRect().width()!=width)return fail("collapse must restore body width");
+            if(c.panelSidebarWidth()!=0 || c.panelRect().width()!=width)return fail("collapse must keep panel width");
             w.setWidgetShowShortcuts(true);w.setPreference("reduceMotion",true);w.setThemeMode(1);w.setTextScale(1);
             if(!w.saveCatalog({{"kind","project"},{"title",QStringLiteral("拖动来源")}}))return fail("source category fixture");
         }else if(phase==15){
@@ -274,13 +274,33 @@ public:
         }else if(phase==47){
             if(inspector->property("visible").toBool() || w.subtaskChoices(id).size()!=2)
                 return fail("save and exit must submit child draft before closing");
+            const auto* catalog=w.widgetCategoryRows();
+            const int before=catalog->indexOf(fromCategory), after=catalog->indexOf(toCategory);
+            if(before<0 || after<0)return fail("sibling reorder fixtures disappeared");
+            if(before>after){
+                if(preparedReorderFixture)return fail("sibling reorder fixture did not settle");
+                preparedReorderFixture=true;
+                if(!w.dropWidgetCategory(fromCategory,catalog->entry(before).value("rowVersion").toLongLong(),
+                                         toCategory,catalog->entry(after).value("rowVersion").toLongLong(),
+                                         false,w.widgetProfileToken()))return fail("prepare fixture order before the pointer reorder");
+                return {};
+            }
             w.setWidgetShowShortcuts(true);w.setWidgetContext(toCategory);widget->resize(640,600);
-            find("widgetCategoryNavigation")->setProperty("transientExpanded",true);
         }else if(phase==48){
-            auto* source=qobject_cast<QQuickItem*>(find("widgetCategoryGesture-"+toCategory));
+            auto* rail=find("widgetCategoryNavigation");
+            auto* viewport=qobject_cast<QQuickItem*>(find("widgetCategoryRailList"));
+            if(!rail || !viewport || !QMetaObject::invokeMethod(rail,"revealCategory",Q_ARG(QVariant,fromCategory)))
+                return fail("reveal sibling reorder target");
+            rail->setProperty("peekKey",toCategory);
+            widget->grabWindow();
+            auto* source=qobject_cast<QQuickItem*>(find("widgetShortcut-"+toCategory));
             auto* target=qobject_cast<QQuickItem*>(find("widgetShortcut-"+fromCategory));
             if(!source || !target || !source->isVisible() || !target->isVisible())return fail("category drag fixtures");
-            const auto at=source->mapToScene(QPointF(source->width()/2,source->height()/2));dropAt=target->mapToScene(QPointF(target->width()/2,2));
+            const auto at=source->mapToScene(QPointF(source->width()/2,source->height()/2));
+            dropAt=target->mapToScene(QPointF(target->width()/2,target->height()/3));
+            const QRectF visible(QPointF(),viewport->size());
+            if(!visible.contains(viewport->mapFromScene(at)) || !visible.contains(viewport->mapFromScene(dropAt)))
+                return fail("both sibling bookmarks must be inside the scroll viewport before drag");
             pointer(QEvent::MouseMove,at);pointer(QEvent::MouseButtonPress,at);pointer(QEvent::MouseMove,at+QPointF(24,0));pointer(QEvent::MouseMove,dropAt);
             if(!widget->property("categoryDragging").toBool())return fail("category drag starts from its row");
         }else if(phase==49){
@@ -288,7 +308,8 @@ public:
         }else if(phase==50){
             QStringList keys;for(const auto& entry:w.widgetCategories())keys.append(entry.toMap().value("key").toString());
             if(keys.indexOf(toCategory)>=keys.indexOf(fromCategory) || widget->property("categoryDragging").toBool())return fail("category drop commits the shared order once");
-            if(!QMetaObject::invokeMethod(widget,"closeOrCompact") || find("widgetCategoryNavigation")->property("expanded").toBool())return fail("temporary category directory closes before task actions");
+            if(find("widgetCategoryNavigation")->property("peekEntry").toBool() || w.widgetContext()!=toCategory)
+                return fail("category drag closes the expanded name and keeps the current task scope");
             w.setPreference("widgetShowCompletedInCategory",true);w.changeState(id,w.task(id).value("rowVersion").toLongLong(),"complete");
         }else if(phase==51){
             if(w.widgetCompletedCount()!=3 || w.widgetOpenCount()!=0 || !w.firstWidgetTitle().isEmpty())return fail("completed widget projection and pending count");
@@ -325,19 +346,16 @@ private:
     QString categoryKey(const QString& title){for(const auto& value:w.widgetCategories())if(value.toMap().value("title").toString()==title)return value.toMap().value("key").toString();return {};}
     void pointer(QEvent::Type type,const QPointF& at){QMouseEvent event(type,at,widget->mapToGlobal(at.toPoint()),type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(widget,&event);}
     bool startDrag(const QString& name){
+        const auto categoryPrefix=QStringLiteral("widgetShortcut-");
+        if (name.startsWith(categoryPrefix)) {
+            auto* rail=find("widgetCategoryNavigation");
+            if (!rail || !QMetaObject::invokeMethod(rail,"revealCategory",Q_ARG(QVariant,name.mid(categoryPrefix.size())))) return false;
+            widget->grabWindow();
+        }
         auto* source=qobject_cast<QQuickItem*>(find("widgetTaskGesture-"+id));auto* target=qobject_cast<QQuickItem*>(find(name));
         if(!source || !target || !source->isVisible() || !target->isVisible())return false;
         // Return from the temporary navigation overlay before grabbing a task.
         source->forceActiveFocus(Qt::OtherFocusReason);
-        if(auto* rail=find("widgetCategoryNavigation")){
-            rail->setProperty("transientExpanded",false);
-            if(name.startsWith("widgetShortcut-")){
-                rail->setProperty("peekEntry",QVariant::fromValue(target));
-                auto* extension=qobject_cast<QQuickItem*>(find("widgetCategoryPeek"));
-                if(!extension || !extension->isVisible())return false;
-                target=extension;
-            }
-        }
         const auto at=source->mapToScene(QPointF(source->width()/2,source->height()/2));dropAt=target->mapToScene(QPointF(target->width()/2,target->height()/2));
         pointer(QEvent::MouseMove,at);pointer(QEvent::MouseButtonPress,at);pointer(QEvent::MouseMove,at+QPointF(-24,0));pointer(QEvent::MouseMove,dropAt);return true;
     }
@@ -358,6 +376,7 @@ private:
     void capture(QQuickWindow* window,const QString& name){if(!shot.isEmpty())window->grabWindow().save(shot+"."+name+".png");}
     void capturePopup(QObject* popup,const QString& name){if(auto* item=qvariant_cast<QQuickItem*>(popup->property("contentItem"));item && item->window())capture(item->window(),name);}
     TaskWorkspace& w;WidgetViewModel& c;QQuickWindow* main;QQuickWindow* widget;QString shot,id,key,fromCategory,toCategory,fullCategory;QPointF dropAt;int phase=0,width=0,editCycle=0,saveCycle=0,fixtureCount=0;QElapsedTimer wait;
+    bool preparedReorderFixture=false;
     bool finished=false;
     bool observedBackground=false,stableBackground=true,queuedDuringMaintenance=false,queuedSubmissionObserved=false;
     QMetaObject::Connection maintenanceObservation;

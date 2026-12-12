@@ -222,15 +222,26 @@ private slots:
         {
             TaskWorkspace workspace;workspace.start(path);QVERIFY(daymark::test::awaitIdle(workspace));
             const auto category=addWidgetCategory(workspace,"Private");QVERIFY(!category.isEmpty());context=category.value("key").toString();token=workspace.widgetProfileToken();
+            const auto samePrefix=addWidgetCategory(workspace,"Print").value("key").toString();QVERIFY(!samePrefix.isEmpty());
+            auto* rows=workspace.widgetCategoryRows();
+            QVERIFY(rows->entry(rows->indexOf(context)).value("shortLabel")!=rows->entry(rows->indexOf(samePrefix)).value("shortLabel"));
+            QVERIFY(workspace.setWidgetCategoryAlias(context,QStringLiteral("工作"),token));
+            QVERIFY(!workspace.setWidgetCategoryAlias(context,"long",token));
+            QSignalSpy resets(rows,&QAbstractItemModel::modelReset);
             for(const auto& value:workspace.widgetShortcuts())QVERIFY(workspace.setWidgetShortcut(value.toMap().value("key").toString(),false));
             QVERIFY(workspace.setWidgetContext(context));QVERIFY(workspace.setWidgetCategoryToday(true));QVERIFY(workspace.setWidgetShowShortcuts(false));
+            QCOMPARE(resets.count(),0);
         }
         TaskWorkspace workspace;workspace.start(path);QVERIFY(daymark::test::awaitIdle(workspace));
         QCOMPARE(workspace.widgetContext(),context);QVERIFY(workspace.widgetCategoryToday());QVERIFY(!workspace.widgetShowShortcuts());QVERIFY(workspace.widgetShortcuts().isEmpty());
+        auto* rows=workspace.widgetCategoryRows();
+        QCOMPARE(rows->entry(rows->indexOf(context)).value("shortLabel").toString(),QStringLiteral("工作"));
         bool finished=false,success=false;
         workspace.switchSyncDatabase(directory.filePath("second.sqlite"),[&](Result<void> result){success=result.ok();finished=true;});
         QTRY_VERIFY_WITH_TIMEOUT(finished,5000);QVERIFY(success);QVERIFY(daymark::test::awaitIdle(workspace));
         QCOMPARE(workspace.widgetContext(),QString("today"));QVERIFY(!workspace.widgetCategoryToday());QVERIFY(workspace.widgetShowShortcuts());QVERIFY(workspace.widgetCategories().isEmpty());
+        QCOMPARE(rows->rowCount(),0);
+        QVERIFY(!workspace.setWidgetCategoryAlias(context,QStringLiteral("错误"),token));
         QVERIFY(!workspace.createWidgetTask("must not leak","today",true,token));QCOMPARE(workspace.widgetTasks()->rowCount(),0);
         finished=false;workspace.switchSyncDatabase(path,[&](Result<void> result){success=result.ok();finished=true;});
         QTRY_VERIFY_WITH_TIMEOUT(finished,5000);QVERIFY(success);QVERIFY(daymark::test::awaitIdle(workspace));

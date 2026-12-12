@@ -55,7 +55,7 @@ Popup {
                     TextField {id: description;Layout.fillWidth: true;placeholderText: qsTr("可选");Accessible.name: qsTr("分类说明");onTextEdited: root.dirty=true}
                 }
                 FormRow {
-                    visible: !root.renameOnly && root.item.kind==="tag";label: qsTr("颜色");labelWidth: 64*Theme.scale
+                    visible: !root.renameOnly;label: qsTr("颜色");labelWidth: 64*Theme.scale
                     CatalogColors {id: colorChoice;onActivated: root.dirty=true}
                 }
                 Label {visible: root.workspace.errorText.length>0;Layout.fillWidth: true;wrapMode: Text.Wrap;text: root.workspace.errorText;color: Theme.danger;font.pixelSize: Theme.captionSize}
@@ -68,8 +68,8 @@ Popup {
             Button {id: save;objectName: "saveCatalogEdit";text: qsTr("保存");highlighted: true;enabled: !root.workspace.busy;onClicked: {
                 root.saving=true
                 const patch=Object.assign({},root.item,{title:name.text,description:description.text})
-                if(root.item.kind==="tag")patch.colorKey=root.colors[colorChoice.currentIndex]
-                else patch.parentId=root.roots[parentChoice.currentIndex].id
+                if(!root.renameOnly)patch.colorKey=root.colors[colorChoice.currentIndex]
+                if(root.item.kind!=="tag")patch.parentId=root.roots[parentChoice.currentIndex].id
                 if(!root.workspace.saveCatalog(patch))root.saving=false
             }}
         }

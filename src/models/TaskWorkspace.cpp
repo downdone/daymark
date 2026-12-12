@@ -20,6 +20,7 @@
 #include "sync/Journal.h"
 #include <QUrl>
 #include <QSettings>
+#include <QTextBoundaryFinder>
 #include <QRegularExpression>
 #include <QDir>
 #include <QFileInfo>
@@ -599,8 +600,11 @@ void TaskWorkspace::loadWidgetBrowsePreferences()
     m_widgetShortcutsInitialized=false;m_widgetShortcutKeys.clear();
     m_widgetPreferenceError.clear();m_widgetNotice.clear();
     m_widgetProfileToken=QString::fromLatin1(QCryptographicHash::hash(m_path.toUtf8(),QCryptographicHash::Sha256).toHex());
+    m_widgetCategoryRows.replace({},m_widgetProfileToken);
+    m_widgetCategoryAliases.clear();
     QSettings settings(m_path+QStringLiteral(".widget.ini"),QSettings::IniFormat);
     if(settings.value(QStringLiteral("format"),1).toInt()!=1){m_widgetNotice=tr("小窗浏览设置格式无效，已回到今天。");return;}
+    m_widgetCategoryAliases=settings.value(QStringLiteral("categoryAliases")).toMap();
     m_widgetContext=settings.value(QStringLiteral("context"),QStringLiteral("today")).toString();
     auto boolean=[&](const QString& key,bool fallback){
         const auto value=settings.value(key,fallback);const auto text=value.toString();
@@ -620,6 +624,7 @@ bool TaskWorkspace::saveWidgetBrowsePreferences()
     settings.setValue(QStringLiteral("format"),1);settings.setValue(QStringLiteral("context"),m_widgetContext);
     settings.setValue(QStringLiteral("todayOnly"),m_widgetCategoryToday);settings.setValue(QStringLiteral("showShortcuts"),m_widgetShowShortcuts);
     settings.setValue(QStringLiteral("shortcutsInitialized"),m_widgetShortcutsInitialized);settings.setValue(QStringLiteral("shortcuts"),m_widgetShortcutKeys);
+    settings.setValue(QStringLiteral("categoryAliases"),m_widgetCategoryAliases);
     settings.sync();
     m_widgetPreferenceError=settings.status()==QSettings::NoError?QString():tr("小窗浏览设置未保存，请检查数据目录权限后重试。");
     return m_widgetPreferenceError.isEmpty();
@@ -642,6 +647,126 @@ QString TaskWorkspace::widgetRangeLabel() const
     for(const auto& value:m_widgetCatalog){const auto item=value.toMap();if(item.value("key")==m_widgetContext){if(item.value("childCount").toInt()>0)label+=tr(" · 含子分类");else if(item.value("depth").toInt()>0)label+=QStringLiteral(" · ")+item.value("parentTitle").toString();}}
     return label;
 }
+QVariant WidgetCategoryModel::data(const QModelIndex& index, int role) const
+{
+    return index.isValid() && role==Qt::UserRole ? QVariant(entry(index.row())) : QVariant{};
+}
+int WidgetCategoryModel::indexOf(const QString& key) const
+{
+    for (int row=0; row<m_rows.size(); ++row)
+        if (m_rows.at(row).value("key").toString()==key) return row;
+    return -1;
+}
+void WidgetCategoryModel::replace(const QList<QVariantMap>& rows, const QString& profile)
+{
+    if (m_profile!=profile) {
+        beginResetModel();
+        m_profile=profile;
+        m_rows=rows;
+        endResetModel();
+        return;
+    }
+    QSet<QString> keys;
+    for (const auto& row : rows) keys.insert(row.value("key").toString());
+    for (int row=m_rows.size()-1; row>=0; --row) {
+        if (keys.contains(m_rows.at(row).value("key").toString())) continue;
+        beginRemoveRows({},row,row);
+        m_rows.removeAt(row);
+        endRemoveRows();
+    }
+    for (int row=0; row<rows.size(); ++row) {
+        const auto& value=rows.at(row);
+        if (row<m_rows.size() && m_rows.at(row).value("key")==value.value("key")) {
+            if (m_rows.at(row)!=value) {
+                m_rows[row]=value;
+                emit dataChanged(index(row),index(row),{Qt::UserRole});
+            }
+            continue;
+        }
+        const int previous=indexOf(value.value("key").toString());
+        if (previous<0) {
+            beginInsertRows({},row,row);
+            m_rows.insert(row,value);
+            endInsertRows();
+        } else {
+            beginMoveRows({},previous,previous,{},row);
+            m_rows.move(previous,row);
+            endMoveRows();
+            if (m_rows.at(row)!=value) {
+                m_rows[row]=value;
+                emit dataChanged(index(row),index(row),{Qt::UserRole});
+            }
+        }
+    }
+}
+
+static QStringList categoryGraphemes(const QString& title)
+{
+    QStringList result;
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme,title);
+    qsizetype start=0;
+    for (auto end=finder.toNextBoundary();end>=0;end=finder.toNextBoundary()) {
+        result.append(title.mid(start,end-start));
+        start=end;
+    }
+    return result;
+}
+
+void TaskWorkspace::refreshWidgetCategoryRows()
+{
+    if (m_path.isEmpty()) return;
+    const auto previous=m_widgetCategoryAliases;
+    QSet<QString> used;
+    for (const auto& value : m_widgetCatalog) {
+        const auto row=value.toMap();
+        const auto key=row.value("key").toString();
+        const auto cached=m_widgetCategoryAliases.value(key).toMap();
+        if (cached.value("custom").toBool() || cached.value("title")==row.value("title"))
+            used.insert(cached.value("label").toString().toCaseFolded());
+        else m_widgetCategoryAliases.remove(key);
+    }
+    QList<QVariantMap> rows;
+    for (const auto& value : m_widgetCatalog) {
+        auto row=value.toMap();
+        const auto key=row.value("key").toString();
+        const auto title=row.value("title").toString();
+        auto label=m_widgetCategoryAliases.value(key).toMap().value("label").toString();
+        if (label.isEmpty()) {
+            const auto letters=categoryGraphemes(title.trimmed());
+            label=letters.mid(0,2).join(QString());
+            for (int i=2; i<letters.size() && used.contains(label.toCaseFolded()); ++i)
+                label=letters.front()+letters.at(i);
+            if (used.contains(label.toCaseFolded())) {
+                const auto parent=categoryGraphemes(row.value("parentTitle").toString());
+                if (!parent.isEmpty() && !used.contains((label+parent.front()).toCaseFolded())) label+=parent.front();
+            }
+            used.insert(label.toCaseFolded());
+            m_widgetCategoryAliases.insert(key,QVariantMap{{"title",title},{"label",label}});
+        }
+        row.insert("shortLabel",label);
+        rows.append(row);
+    }
+    if (previous!=m_widgetCategoryAliases) saveWidgetBrowsePreferences();
+    m_widgetCategoryRows.replace(rows,m_widgetProfileToken);
+}
+
+bool TaskWorkspace::setWidgetCategoryAlias(const QString& key,const QString& alias,const QString& profile)
+{
+    const auto row=m_widgetCategoryRows.entry(m_widgetCategoryRows.indexOf(key));
+    const auto label=alias.trimmed();
+    if (profile!=m_widgetProfileToken || row.isEmpty() || label.contains(QChar::LineFeed) || label.contains(QChar::CarriageReturn) || categoryGraphemes(label).size()>3) return false;
+    const auto previous=m_widgetCategoryAliases;
+    if (label.isEmpty()) m_widgetCategoryAliases.remove(key);
+    else m_widgetCategoryAliases.insert(key,QVariantMap{{"title",row.value("title")},{"label",label},{"custom",true}});
+    if (!saveWidgetBrowsePreferences()) {
+        m_widgetCategoryAliases=previous;
+        emit widgetBrowseChanged();
+        return false;
+    }
+    refreshWidgetCategoryRows();
+    return true;
+}
+
 QVariantList TaskWorkspace::widgetCategories() const
 {
     auto result=m_widgetCatalog;
@@ -676,7 +801,10 @@ void TaskWorkspace::refreshWidgetBrowse()
     const auto selected=m_widgetContext==QStringLiteral("today")?QueryService::visibleHierarchy(m_todayTasks.items()):QueryService::selectWidget(m_cache,m_widgetContext,m_widgetCategoryToday,m_today,m_preferences.value(QStringLiteral("widgetShowCompletedInCategory")).toBool(),m_widgetCompletedExpanded?m_widgetCompletedLimit:0,&m_widgetCompletedCount);
     m_widgetTasks.replace(selected,m_today);m_widgetRows.clear();m_widgetRows.reserve(selected.size());
     for(qsizetype row=0;row<selected.size();++row)m_widgetRows.insert(selected[row].id,row);
-    if(previous!=m_widgetCatalog || changed)emit widgetCategoriesChanged();
+    if(previous!=m_widgetCatalog || changed || m_widgetCategoryRows.rowCount()!=m_widgetCatalog.size()) {
+        refreshWidgetCategoryRows();
+        emit widgetCategoriesChanged();
+    }
     emit widgetBrowseChanged();
 }
 bool TaskWorkspace::setWidgetContext(const QString& key)

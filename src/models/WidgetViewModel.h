@@ -57,7 +57,7 @@ public:
     explicit WidgetViewModel(IWindowPlatform& platform, QObject* parent = nullptr);
     bool attachWindow(QWindow* window);
     QRect panelRect() const {return m_layout.forms[0];}
-    int panelSidebarWidth() const {return qMax(0,formSize(0).width()-m_floatingSize.expandedTo(m_panelMinimum).width());}
+    int panelSidebarWidth() const {return m_bookmarkLayout ? m_panelSidebarWidth : qMax(0,formSize(0).width()-m_floatingSize.expandedTo(m_panelMinimum).width());}
     QRect miniRect() const {return m_layout.forms[1];}
     QRect ballRect() const {return m_layout.forms[2];}
     bool ready() const { return !m_window.isNull(); }
@@ -109,6 +109,8 @@ public:
     Q_INVOKABLE void setPanelSidebarWidth(int width);
     Q_INVOKABLE void resizePanel(const QPointF& globalPosition);
     Q_INVOKABLE void setRevealRegion(const QRect& rectangle, double radius = 22);
+    Q_INVOKABLE void configureBookmarks(int width, int reserve, int legacyWidth);
+    Q_INVOKABLE void setBookmarkRegion(const QRect& panel, double radius, const QVariantList& faces, int transition);
     Q_INVOKABLE void finishMove();
     Q_INVOKABLE bool setMini(bool mini);
     Q_INVOKABLE bool setMiniAutoCollapse(bool enabled);
@@ -151,10 +153,14 @@ private:
     QPointer<QWindow> m_window;
     QSize m_floatingSize{340, 190},m_panelMinimum{MinimumPanelWidth,190};
     int m_panelSidebarWidth=0;
+    bool m_bookmarkLayout=false;
+    bool m_bookmarkSizeStored=false;
+    int m_bookmarkReserve=0;
     WidgetCanvasLayout m_layout;
     std::shared_ptr<WidgetFrameFence> m_frameFence;
     int m_surfaceEpoch=0;
     QRect m_pendingRegion;
+    QList<QRect> m_pendingBookmarkFaces;
     double m_pendingRadius=0;
     bool m_regionDirty=false,m_resizing=false;
     QPointF m_resizeCursor;

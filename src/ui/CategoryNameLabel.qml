@@ -9,6 +9,9 @@ Label {
     property string fullPath: text
     property bool hintEnabled: true
     property bool hintBlocked: false
+    property bool hintHovered: false
+    property bool hintFocused: false
+    property bool hintForPath: false
 
     Layout.fillWidth: true
     Layout.minimumWidth: 0
@@ -28,8 +31,8 @@ Label {
     }
     DS.ToolTip {
         id: nameTip
-        visible: label.hintEnabled && label.enabled && label.visible && label.truncated
-                 && nameHover.hovered && !label.hintBlocked && !Theme.hintsBlocked
+        visible: label.hintEnabled && label.enabled && label.visible && (label.truncated || label.hintForPath)
+                 && (nameHover.hovered || label.hintHovered || label.hintFocused) && !label.hintBlocked && !Theme.hintsBlocked
                  && !blocked && text.length > 0
         text: label.fullPath || label.text
     }

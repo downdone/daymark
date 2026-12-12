@@ -46,9 +46,17 @@ struct WidgetPlacementPolicy {
         point.setY(qBound(available.top(),point.y(),available.y()+available.height()-size.height()));
         return {point,size};
     }
-    static WidgetCanvasLayout canvasLayout(const WidgetAnchor& anchor,const std::array<QSize,3>& sizes,int enabled,const QList<WidgetScreen>& screens) {
+    static WidgetCanvasLayout canvasLayout(const WidgetAnchor& anchor,const std::array<QSize,3>& sizes,int enabled,const QList<WidgetScreen>& screens,int bookmarkReserve=0) {
         WidgetCanvasLayout result;
         for(int form=0;form<3;++form){result.forms[form]=resolve(anchor,sizes[form],screens);if(enabled & (1<<form))result.canvas=result.canvas.united(result.forms[form]);}
+        if (bookmarkReserve > 0 && (enabled & 1)) {
+            const auto& panel = result.forms[0];
+            const auto screen = screenFor(panel, screens);
+            if (screen >= 0) {
+                const int left = qMax(screens[screen].available.left(), panel.left() - bookmarkReserve);
+                result.canvas = result.canvas.united(panel.adjusted(left - panel.left(), 0, 0, 0));
+            }
+        }
         for(auto& rect:result.forms)rect.translate(-result.canvas.topLeft());
         return result;
     }

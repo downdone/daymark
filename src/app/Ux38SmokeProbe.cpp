@@ -253,12 +253,14 @@ QString Ux38SmokeProbe::advance() {
         return m_stage==257 ? "DONE" : QString();
     }
     if(m_stage<=74){
-    if(m_stage==0){m_workspace.setWidgetShowShortcuts(false);m_controller.setPanelSidebarWidth(0);m_workspace.setPreference("followSystemAccessibility",false);m_workspace.setPreference("reduceMotion",false);m_workspace.setThemeMode(1);m_workspace.setTextScale(1);m_workspace.setView("today");m_workspace.setPreference("desktopCalendarVisible",true);m_controller.setMini(false);m_controller.setVisible(true);m_widget->resize(340,360);}
+    if(m_stage==0){m_workspace.setWidgetShowShortcuts(false);m_controller.configureBookmarks(0,0,0);m_workspace.setPreference("followSystemAccessibility",false);m_workspace.setPreference("reduceMotion",false);m_workspace.setThemeMode(1);m_workspace.setTextScale(1);m_workspace.setView("today");m_workspace.setPreference("desktopCalendarVisible",true);m_controller.setMini(false);m_controller.setVisible(true);m_widget->resize(340,360);}
     if(m_stage==1){if(!calendar->isVisible() || !m_widget->isVisible() || !layout() || list->property("interactive").toBool() || !capture(m_widget,"empty"))return fail("empty state and coexistence");m_workspace.createForTime(QStringLiteral("讨论方案与下一步安排"),m_workspace.dateOffset(0),540);}
     if(m_stage==2){if(m_workspace.todayTasks()->rowCount()!=1)return fail("today fixture");m_task=m_workspace.todayTasks()->items().first().id;m_workspace.createSubtask(QStringLiteral("准备评审材料"),m_task);}
     if(m_stage==3){auto* row=find(m_widget,"widgetTask-"+m_task);if(!row || row->property("summary").toString().isEmpty() || row->property("subtaskTotal").toInt()!=1 || !layout() || !capture(m_widget,"today-light") || !capture(calendar,"calendar-light"))return fail("shared schedule and relationship");QMetaObject::invokeMethod(find(m_widget,"widgetNormalLayer"),"triggered");}
     if(m_stage==4){if(m_controller.alwaysOnTop())return fail("unpin");m_widgetModeGeometry=m_widget->geometry();m_widgetModeCollapse=qobject_cast<QQuickItem*>(find(m_widget,"widgetCollapse"))->mapToScene(QPointF());m_widgetModeMore=qobject_cast<QQuickItem*>(find(m_widget,"widgetMore"))->mapToScene(QPointF());click("widgetCollapse");}
-    if(m_stage==5){if(!m_controller.mini() || !layout() || !capture(m_widget,"mini-light"))return fail("mini summary");const auto more=qobject_cast<QQuickItem*>(find(m_widget,"miniMore"))->mapToScene(QPointF());if(m_controller.miniRect().width()!=m_controller.miniWidth() || m_widget->position()!=m_widgetModeGeometry.topLeft() || QLineF(more,m_widgetModeMore).length()>1 || !find(m_widget,"widgetMiniGrip"))return fail("Mini independent width and dedicated drag slot");click("widgetMiniSummary");}
+    if(m_stage==5){if(!m_controller.mini() || !layout() || !capture(m_widget,"mini-light"))return fail("mini summary");const auto more=qobject_cast<QQuickItem*>(find(m_widget,"miniMore"))->mapToScene(QPointF());if(m_controller.miniRect().width()!=m_controller.miniWidth() || m_widget->position()!=m_widgetModeGeometry.topLeft() || QLineF(more,m_widgetModeMore).length()>1 || !find(m_widget,"widgetMiniGrip"))return fail(QString("Mini independent width and dedicated drag slot (width %1/%2; canvas delta %3; action delta %4)")
+        .arg(m_controller.miniRect().width()).arg(m_controller.miniWidth())
+        .arg((m_widget->position()-m_widgetModeGeometry.topLeft()).manhattanLength()).arg(QLineF(more,m_widgetModeMore).length()));click("widgetMiniSummary");}
     if(m_stage==6){if(m_controller.mini() || m_controller.panelRect().size()!=QSize(340,360))return fail("single click restores floating geometry");m_controller.setLocked(true);m_controller.setMini(true);}
     if(m_stage==7){expandWithKey(Qt::Key_Space);}
     if(m_stage==8){if(m_controller.mini() || !m_controller.errorText().isEmpty())return fail("locked mini keyboard expansion");m_controller.setLocked(false);m_workspace.setTextScale(2);m_widget->resize(260,190);auto* row=find(m_widget,"widgetTask-"+m_task);row->setProperty("rowVersion",row->property("rowVersion").toLongLong()-1);QMetaObject::invokeMethod(row,"complete");}
@@ -1217,7 +1219,7 @@ QString Ux38SmokeProbe::advanceCategories()
         m_controller.setVisible(true);m_controller.selectForm(0);m_controller.setLayer(1);m_controller.setBackgroundOpacity(0.6);
         m_widget->resize(420,520);m_widget->show();m_widget->requestActivate();m_main->hide();input->setProperty("text","");m_widget->setProperty("addingTask",false);
         m_workspace.setView("all");m_workspace.setSearch("ux77-main-filter-no-match");
-        if(!m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("产品工作")}}))return fail("root category fixture");
+        if(!m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("产品工作")},{"colorKey","purple"}}))return fail("root category fixture");
     }
     if(m_stage==261){
         auto* rail=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryNavigation"));
@@ -1226,29 +1228,43 @@ QString Ux38SmokeProbe::advanceCategories()
         if(!rail || m_controller.panelSidebarWidth()>60)return fail("compact index rail width");
         const auto before=list->mapToScene(QPointF());
         const auto rootKey=category(QStringLiteral("产品工作")).value("key").toString();
+        QMetaObject::invokeMethod(rail,"revealCategory",Q_ARG(QVariant,rootKey));
+        m_widget->grabWindow();
         auto* source=qobject_cast<QQuickItem*>(find(m_widget,"widgetShortcut-"+rootKey));
-        auto* peek=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryPeek"));
-        if(!source || !peek)return fail("single index source and extension");
-        rail->setProperty("peekEntry",QVariant::fromValue(source));
-        if(rail->property("expanded").toBool() || rail->width()>60 || !peek->isVisible() ||
-           peek->width()<=source->width() || peek->height()!=source->height() ||
-           peek->mapToScene(QPointF()).y()!=source->mapToScene(QPointF()).y() ||
-           list->mapToScene(QPointF())!=before || peek->property("contextKey")!=source->property("contextKey"))
-            return fail("single index extends at the same row without moving content");
+        if(!source){
+            if(m_wait.elapsed()<1400)return {};
+            auto* listView=find(m_widget,"widgetCategoryRailList");
+            return fail(QString("single bookmark fixture (%1 / %2 / %3)").arg(rootKey)
+                        .arg(listView?listView->property("count").toInt():-1)
+                        .arg(rail->height()));
+        }
+        const auto right=source->mapToScene(QPointF(source->width(),0));
+        const auto closedWidth=source->width();
+        if(m_controller.panelSidebarWidth()!=36 || qAbs(closedWidth-48)>1 || source->height()<32)
+            return fail("standard bookmark keeps compact width and a full pointer target");
+        rail->setProperty("reduceMotion",true);
+        rail->setProperty("peekKey",rootKey);
+        if(rail->property("expanded").toBool() || source->width()<=closedWidth ||
+           source->width()>=92 || source->mapToScene(QPointF(source->width(),0))!=right || list->mapToScene(QPointF())!=before)
+            return fail("single bookmark extends left without moving task content");
         if(!capture(m_widget,"index-single-light"))return fail("single index capture");
-        rail->setProperty("peekEntry",QVariant::fromValue<QQuickItem*>(nullptr));
-        rail->setProperty("transientExpanded",true);
-        if(!rail->property("expanded").toBool() || rail->width()<140 || list->mapToScene(QPointF())!=before)
-            return fail("index overlay expands without moving task content");
-        if(!capture(m_widget,"index-tabs-expanded-light"))return fail("index overlay capture");
-        rail->setProperty("transientExpanded",false);
-        const auto root=category(QStringLiteral("产品工作"));m_categoryRoot=root.value("key").toString();if(m_categoryRoot.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("版本交付")},{"parentId",root.value("id")}}))return fail("child category fixture");}
-    if(m_stage==262){m_categoryChild=category(QStringLiteral("版本交付")).value("key").toString();if(m_categoryChild.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("生活安排")}}))return fail("other category fixture");}
+        QMetaObject::invokeMethod(rail,"cancelPeek");
+        const auto root=category(QStringLiteral("产品工作"));m_categoryRoot=root.value("key").toString();if(m_categoryRoot.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("版本交付")},{"parentId",root.value("id")},{"colorKey","green"}}))return fail("child category fixture");}
+    if(m_stage==262){m_categoryChild=category(QStringLiteral("版本交付")).value("key").toString();if(m_categoryChild.isEmpty() || !m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("生活安排")},{"colorKey","orange"}}))return fail("other category fixture");}
     if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs" && m_stage==263){
         auto* rail=find(m_widget,"widgetCategoryNavigation");
+        if(!m_workspace.setWidgetContext(m_categoryRoot))return fail("select colored bookmark fixture");
+        if(m_workspace.widgetTasks()->rowCount()==0){
+            if(!m_workspace.createWidgetTask(QStringLiteral("确认下一版交互范围"),m_categoryRoot,false,m_workspace.widgetProfileToken()))
+                return fail("task fixture for comparing bookmark and task density");
+            return {};
+        }
         qobject_cast<QQuickItem*>(find(m_widget,"widgetTasks"))->forceActiveFocus();
         QMetaObject::invokeMethod(rail,"cancelPeek");
-        rail->setProperty("transientExpanded",false);
+        auto* current=find(m_widget,"widgetShortcut-"+m_categoryRoot);
+        auto* face=current ? current->property("background").value<QQuickItem*>() : nullptr;
+        if(!face || current->property("faceState")!="current" || face->property("outlineWidth").toReal()>=0 ||
+           face->property("paperTop")==face->property("paperBottom"))return fail("current bookmark has a quiet gradient and no outline");
         if(!capture(m_widget,"index-compact-light"))return fail("compact index capture");
         m_workspace.setThemeMode(2);m_workspace.setTextScale(2);
         ++m_stage;return {};
@@ -1256,14 +1272,56 @@ QString Ux38SmokeProbe::advanceCategories()
     if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs" && m_stage==264){
         auto* rail=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryNavigation"));
         auto* source=qobject_cast<QQuickItem*>(find(m_widget,"widgetShortcut-"+m_categoryChild));
-        auto* peek=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryPeek"));
-        if(!rail || !source || !peek)return fail("dark index fixture");
-        rail->setProperty("peekEntry",QVariant::fromValue(source));
-        if(rail->width()!=56 || peek->height()!=source->height() ||
-           peek->mapToScene(QPointF(peek->width(),0)).x()>m_widget->width())return fail("dark large index boundary");
+        if(!rail || !source)return fail("dark index fixture");
+        if(rail->property("peekKey").toString()!=m_categoryChild){
+            rail->setProperty("reduceMotion",true);
+            hover(m_widget,"widgetShortcut-"+m_categoryChild);
+            if(m_wait.elapsed()>1800)return fail("pointer hover opens the bookmark");
+            return {};
+        }
+        if(source->property("faceState")!="hover" || m_workspace.widgetContext()!=m_categoryRoot)
+            return fail("hover and current category are independent");
+        if(source->mapToScene(QPointF()).x()<0 ||
+           source->mapToScene(QPointF(source->width(),0)).x()>m_widget->width())return fail("dark large index boundary");
+        if(QGuiApplication::platformName()==QStringLiteral("windows")){
+            const QPoint cut=source->mapToScene(QPointF(1,source->height()-5.5)).toPoint();
+            const QPoint paper=source->mapToScene(QPointF(8,source->height()-5.5)).toPoint();
+            if(m_widget->mask().contains(cut) || !m_widget->mask().contains(paper)){
+                if(m_wait.elapsed()<1400)return {};
+                return fail("native bookmark region follows the cut corner");
+            }
+        }
         if(!capture(m_widget,"index-single-dark-200"))return fail("dark index capture");
+        hover(m_widget,"widgetHeaderGrip");
+        source->forceActiveFocus(Qt::TabFocusReason);
+        ++m_stage;return {};
+    }
+    if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs" && m_stage==265){
+        auto* rail=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryNavigation"));
+        auto* source=qobject_cast<QQuickItem*>(find(m_widget,"widgetShortcut-"+m_categoryChild));
+        if(!rail || !source || !source->property("keyboardOutline").toBool() || m_workspace.widgetContext()!=m_categoryRoot)
+            return fail("keyboard focus has a separate indicator without changing category");
+        if(!capture(m_widget,"index-focus-dark-200"))return fail("focus index capture");
         rail->forceActiveFocus();key(m_widget,Qt::Key_Escape);
-        if(rail->property("peekEntry").value<QObject*>() || rail->property("expanded").toBool())return fail("Escape dismisses single index");
+        if(rail->property("peekEntry").toBool() || rail->property("expanded").toBool())return fail("Escape dismisses single index");
+        if(!m_controller.startResize())return fail("resize narrow bookmark fixture");
+        m_controller.resizePanel(QCursor::pos()+QPoint(224-m_controller.panelRect().width(),0));
+        m_controller.finishMove();
+        ++m_stage;return {};
+    }
+    if(qgetenv("DAYMARK_SMOKE_UI_SLICE")=="index-tabs" && m_stage==266){
+        m_widget->grabWindow();
+        QVariant layout;
+        QMetaObject::invokeMethod(m_widget,"verifyLayout",Q_RETURN_ARG(QVariant,layout));
+        auto* taskTitle=find(m_widget,"widgetTaskTitle");
+        if(m_controller.panelRect().width()!=224 || m_controller.panelSidebarWidth()!=44 || layout!="PASS" ||
+           !taskTitle || taskTitle->property("lineCount").toInt()!=2){
+            if(m_wait.elapsed()<1400)return {};
+            return fail(QString("224 DIP panel with large text: %1, rail %2, task lines %3")
+                        .arg(layout.toString()).arg(m_controller.panelSidebarWidth())
+                        .arg(taskTitle?taskTitle->property("lineCount").toInt():0));
+        }
+        if(!capture(m_widget,"index-narrow-dark-200"))return fail("narrow index capture");
         m_main->show();m_stage=295;return "DONE";
     }
     if(m_stage==263){
@@ -1379,8 +1437,9 @@ QString Ux38SmokeProbe::advanceCategories()
         };
         if(m_stage==286){
             auto* rail=find(m_widget,"widgetCategoryNavigation");
-            rail->setProperty("transientExpanded",true);
-            if (!name || !name->property("truncated").toBool() || m_controller.panelSidebarWidth()!=56 || rail->property("width").toReal()<=56) {
+            rail->setProperty("reduceMotion",true);
+            rail->setProperty("peekKey",keyForLongCategory);
+            if (!name || !name->property("truncated").toBool() || m_controller.panelSidebarWidth()>=rail->property("width").toReal()) {
                 if(m_wait.elapsed()<1600)return {};
                 return fail("long category uses new text budget and truncates at 200 percent");
             }

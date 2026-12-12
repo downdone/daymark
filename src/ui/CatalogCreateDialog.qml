@@ -24,7 +24,7 @@ Dialog {
     function showChild(parentId){forManagement=false;openFor("project",false);parentChoice.currentIndex=Math.max(0,roots.findIndex(item=>item.id===parentId)+1)}
     function showForManagement(value,parentId){showChild(parentId);kind=value;forManagement=true}
     function openFor(value,forTask){selectAfterCreate=forTask;kind=value;name.clear();colorChoice.currentIndex=0;pending=false;parentChoice.currentIndex=0;workspace.clearError();open();name.forceActiveFocus()}
-    function create(){pending=workspace.saveCatalog({kind:kind,title:name.text,colorKey:kind==="tag" ? colorChoice.keys[colorChoice.currentIndex] : "neutral",parentId:kind==="project" && parentChoice.currentIndex>0 ? roots[parentChoice.currentIndex-1].id : ""});}
+    function create(){pending=workspace.saveCatalog({kind:kind,title:name.text,colorKey:colorChoice.keys[colorChoice.currentIndex],parentId:kind==="project" && parentChoice.currentIndex>0 ? roots[parentChoice.currentIndex-1].id : ""});}
     Shortcut {sequence: "Escape";enabled: root.visible && !!root.workspace && !root.workspace.busy;onActivated: root.close()}
     contentItem: ScrollView {
         id:createScroll
@@ -45,7 +45,7 @@ Dialog {
             ComboBox {id: parentChoice;objectName: root.objectPrefix+"newCategoryParent";Layout.fillWidth: true;Accessible.name: qsTr("上级分类");model: [qsTr("无 · 一级分类")].concat((root.roots ?? []).map(item=>item.title+(item.hidden || item.status!=="OPEN" ? qsTr("（已归档）") : "")))}
         }
         FormRow {
-            visible: root.kind==="tag";label: qsTr("颜色");labelWidth: 72*Theme.scale
+            label: qsTr("颜色");labelWidth: 72*Theme.scale
             CatalogColors {id: colorChoice;objectName: root.objectPrefix+"newCatalogColors"}
         }
         Label {Layout.fillWidth: true;wrapMode: Text.Wrap;font.pixelSize: Theme.captionSize;color: Theme.secondary;visible: root.selectAfterCreate;text: qsTr("新建后选入任务草稿，任务修改仍需保存。")}

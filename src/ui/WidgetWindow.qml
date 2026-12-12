@@ -35,9 +35,16 @@ Window {
     minimumWidth:ballDiameter;minimumHeight:ballDiameter
     readonly property int panelMinimumHeight:Math.ceil(Math.max(190,header.implicitHeight+footer.implicitHeight+(widgetError.visible?widgetError.implicitHeight:0)+(retryBrowse.visible?retryBrowse.implicitHeight:0)+2*Theme.panelPadding+6*Theme.fieldGap+48+Theme.listInset*2+(controller.panelRect.width<300?footer.implicitHeight:0)))
     onPanelMinimumHeightChanged:Qt.callLater(syncPanelMinimum)
-    readonly property int requestedCategoryRailWidth: workspace.widgetShowShortcuts ? (workspace.preferences.widgetCategoryRailPinned ? Math.ceil(192*Theme.scale) : Math.ceil(44+12*(Theme.scale-1))) : 0
+    readonly property real regularRailWidth: Math.max(36,2*Theme.captionSize+12*Theme.scale)
+    readonly property int compactRailWidth: Math.ceil(Math.min(regularRailWidth,
+        Math.max(regularRailWidth-bookmarkGutter,Math.max(36,22*Theme.scale)+Math.max(0,controller.panelRect.width-224)/2)))
+    readonly property int requestedCategoryRailWidth: workspace.widgetShowShortcuts
+        ? (workspace.preferences.widgetCategoryRailPinned ? Math.max(compactRailWidth,Math.min(Math.ceil(192*Theme.scale),controller.panelRect.width-130)) : compactRailWidth) : 0
+    readonly property int bookmarkGutter: Math.min(Math.floor(controller.panelRect.x),Math.ceil(84*Theme.scale))
     onRequestedCategoryRailWidthChanged: Qt.callLater(syncPanelMinimum)
-    function syncPanelMinimum(){controller.setPanelMinimumHeight(panelMinimumHeight);controller.setPanelSidebarWidth(requestedCategoryRailWidth)}
+    function syncPanelMinimum(){controller.setPanelMinimumHeight(panelMinimumHeight);controller.configureBookmarks(requestedCategoryRailWidth,
+        requestedCategoryRailWidth && !workspace.preferences.widgetCategoryRailPinned ? Math.ceil(84*Theme.scale) : 0,
+        workspace.widgetShowShortcuts ? (workspace.preferences.widgetCategoryRailPinned ? Math.ceil(192*Theme.scale) : Math.ceil(44+12*(Theme.scale-1))) : 0)}
     x: 80;y: 80;visible: false;color: "transparent"
     title:qsTr("Daymark · %1").arg(workspace.widgetContextTitle)
     property var pendingDetach:({})
@@ -85,7 +92,7 @@ Window {
         }else taskError=workspace.errorText || qsTr("无法调整分类顺序，请重试。")
     }
     readonly property int categoryRailWidth:controller.panelSidebarWidth
-    readonly property bool stackedPanelHeader: controller.panelRect.width - categoryRailWidth < 248+16*(Theme.scale-1)
+    readonly property bool stackedPanelHeader: controller.panelRect.width < 248+16*(Theme.scale-1)
     readonly property bool compactNavigation:stackedPanelHeader && categoryRailWidth===0
     onCategoryRailWidthChanged:Qt.callLater(syncPanelMinimum)
     property var draftContext:null
@@ -273,7 +280,11 @@ Window {
     function syncMiniLayout() {controller.setMiniLayout(miniBarHeight,ballDiameter)}
     function targetRect(){return controller.effectiveForm===0?controller.panelRect:controller.effectiveForm===1?controller.miniRect:controller.ballRect}
     function syncSurfaceSize(){setMiniAnimation()}
-    function syncInputRegion(){controller.setRevealRegion(Qt.rect(Math.floor(frameRect.x),Math.floor(frameRect.y),Math.ceil(frameRect.x+frameRect.width)-Math.floor(frameRect.x),Math.ceil(frameRect.y+frameRect.height)-Math.floor(frameRect.y)),frameRadius)}
+    function syncInputRegion() {
+        const left=Math.floor(frameRect.x), top=Math.floor(frameRect.y)
+        const rect=Qt.rect(left,top,Math.ceil(frameRect.x+frameRect.width)-left,Math.ceil(frameRect.y+frameRect.height)-top)
+        controller.setBookmarkRegion(rect,frameRadius,navigationBar.faces(left),controller.transitionId)
+    }
     function finishVisual(immediate){
         motionAnimation.stop();motionProgress=1;syncInputRegion()
         if(immediate)controller.finishTransition(visualTransition)
@@ -301,7 +312,7 @@ Window {
         motionAnimation.start()
     }
     NumberAnimation {id:motionAnimation;target:widget;property:"motionProgress";to:1;easing.type:Easing.OutCubic;onFinished:widget.controller.presentTransition(widget.visualTransition)}
-    Connections {target:widget.controller;function onStateChanged(){widget.setMiniAnimation()}}
+    Connections {target:widget.controller;function onStateChanged(){widget.setMiniAnimation();Qt.callLater(widget.syncInputRegion)}}
     Connections {target:widget.workspace;function onStateChanged(){if(!widget.workspace.errorText.length)widget.taskError=""}}
     Connections {
         target:widget.workspace
@@ -363,7 +374,7 @@ Window {
         if(!(controller.effectiveForm===0 && controller.selectedForm!==0))miniKeyboardInteraction=false
         if(active)Qt.callLater(focusCurrentForm)
     }
-    function closeOrCompact() {if(detachConfirmation.visible){detachConfirmation.reject();return}if(navigationBar.categoryDragging){navigationBar.finishCategoryDrag(false);return}if(navigationBar.transientExpanded && !navigationBar.pinned && !categoryOrderMenu.visible){navigationBar.transientExpanded=false;navigationBar.cancelPeek();todayList.forceActiveFocus(Qt.OtherFocusReason);return}if(navigationBar.peekEntry && !widgetMenu.visible && !taskMenu.visible && !categoryOrderMenu.visible){navigationBar.cancelPeek();todayList.forceActiveFocus(Qt.OtherFocusReason);return}if(taskDragging){const row=todayList.currentItem as WidgetTaskRow;if(row)row.finishDrag(false);return}if(activityCapture.opened && !activityCapture.popupOpen)activityCapture.opened=false;else if((taskInspector && taskInspector.visible))taskInspector.finish("close");else if(reminderInbox.visible)reminderInbox.close();else if(categoryPickerOpen)categoryPickerOpen=false;else if(taskMenu.visible)taskMenu.close();else if(deleteTaskConfirmation.visible)deleteTaskConfirmation.close();else if(taskDragging){const row=todayList.currentItem as WidgetTaskRow;if(row)row.finishDrag(false)}else if(addingTask){if(!quickTitle.text.length){addingTask=false;addTask.forceActiveFocus()}}else if(widgetMenu.visible)widgetMenu.close();else if(!controller.mini)controller.returnToCompact()}
+    function closeOrCompact() {if(detachConfirmation.visible){detachConfirmation.reject();return}if(navigationBar.categoryDragging){navigationBar.finishCategoryDrag(false);return}if(navigationBar.peekEntry && !widgetMenu.visible && !taskMenu.visible && !categoryOrderMenu.visible){navigationBar.cancelPeek();todayList.forceActiveFocus(Qt.OtherFocusReason);return}if(taskDragging){const row=todayList.currentItem as WidgetTaskRow;if(row)row.finishDrag(false);return}if(activityCapture.opened && !activityCapture.popupOpen)activityCapture.opened=false;else if((taskInspector && taskInspector.visible))taskInspector.finish("close");else if(reminderInbox.visible)reminderInbox.close();else if(categoryPickerOpen)categoryPickerOpen=false;else if(taskMenu.visible)taskMenu.close();else if(deleteTaskConfirmation.visible)deleteTaskConfirmation.close();else if(taskDragging){const row=todayList.currentItem as WidgetTaskRow;if(row)row.finishDrag(false)}else if(addingTask){if(!quickTitle.text.length){addingTask=false;addTask.forceActiveFocus()}}else if(widgetMenu.visible)widgetMenu.close();else if(!controller.mini)controller.returnToCompact()}
     Shortcut {sequence:"Escape";enabled:widget.active;onActivated:widget.closeOrCompact()}
     function focusedTaskRow(){
         let item=activeFocusItem
@@ -450,6 +461,60 @@ Window {
         onVisibleChanged:widget.reportInteraction()
         MenuItem {text:qsTr("上移");enabled:!!widget.categoryOrderEntry && widget.workspace.canMoveWidgetCategory(widget.categoryOrderEntry.key,-1);onTriggered:widget.reorderCategory(widget.categoryOrderEntry,-1)}
         MenuItem {text:qsTr("下移");enabled:!!widget.categoryOrderEntry && widget.workspace.canMoveWidgetCategory(widget.categoryOrderEntry.key,1);onTriggered:widget.reorderCategory(widget.categoryOrderEntry,1)}
+        MenuItem {text:qsTr("设置本机简称…");enabled:!!widget.categoryOrderEntry;onTriggered:categoryAliasDialog.edit(widget.categoryOrderEntry)}
+        MenuItem {
+            text:widget.workspace.preferences.widgetCategoryRailPinned ? qsTr("使用紧凑书签") : qsTr("固定显示全名")
+            onTriggered:widget.workspace.setPreference("widgetCategoryRailPinned",!widget.workspace.preferences.widgetCategoryRailPinned)
+        }
+    }
+    Dialog {
+        id:categoryAliasDialog
+        parent:widget.contentItem
+        x:widget.controller.panelRect.x+(widget.controller.panelRect.width-width)/2
+        y:widget.controller.panelRect.y+(widget.controller.panelRect.height-height)/2
+        width:Math.min(270,widget.controller.panelRect.width-16)
+        title:qsTr("本机简称")
+        modal:true
+        property string categoryKey:""
+        property string profile:""
+        function edit(entry) {
+            categoryKey=entry.key
+            profile=widget.workspace.widgetProfileToken
+            aliasInput.text=entry.shortLabel || ""
+            aliasError.visible=false
+            open()
+        }
+        onOpened:{aliasInput.forceActiveFocus();aliasInput.selectAll()}
+        contentItem:ColumnLayout {
+            TextField {
+                id:aliasInput
+                Layout.fillWidth:true
+                placeholderText:qsTr("留空使用自动简称")
+                Accessible.name:qsTr("分类简称")
+                onAccepted:aliasSave.clicked()
+            }
+            Label {
+                id:aliasError
+                Layout.fillWidth:true
+                visible:false
+                wrapMode:Text.Wrap
+                color:Theme.danger
+                text:qsTr("未能保存。请输入最多三个字符，并确认分类仍可用。")
+            }
+        }
+        footer:DialogButtonBox {
+            Button {text:qsTr("取消");DialogButtonBox.buttonRole:DialogButtonBox.RejectRole}
+            Button {
+                id:aliasSave
+                text:qsTr("保存")
+                DialogButtonBox.buttonRole:DialogButtonBox.ActionRole
+                onClicked:{
+                    if(widget.workspace.setWidgetCategoryAlias(categoryAliasDialog.categoryKey,aliasInput.text,categoryAliasDialog.profile))
+                        categoryAliasDialog.close()
+                    else aliasError.visible=true
+                }
+            }
+        }
     }
     function verifyMenu() {
         if(!widgetMenu.visible)return "closed"
@@ -619,6 +684,34 @@ Window {
         }
         return "PASS"
     }
+                WidgetCategoryRail {
+                    id:navigationBar;objectName:"widgetCategoryNavigation"
+                    parent:widget.contentItem
+                    x:widget.controller.panelRect.x-outsideWidth
+                    y:widget.controller.panelRect.y+taskBody.y+Theme.panelPadding
+                    height:taskBody.height
+                    insideWidth:widget.categoryRailWidth
+                    outsideWidth:pinned ? 0 : widget.bookmarkGutter
+                    width:insideWidth+outsideWidth
+                    visible:insideWidth>0 && widget.controller.effectiveForm===0 && !widget.motionInputBlocked
+                    z:4
+                    reduceMotion:widget.reduceMotion
+                    onRegionChanged:widget.syncInputRegion()
+                    draggingTask:widget.taskDragging
+                    menuOpen:categoryOrderMenu.visible
+                    onDismissRequested:todayList.forceActiveFocus(Qt.OtherFocusReason)
+                    workspace:widget.workspace
+                    blocked:widget.categoryPickerOpen || (widget.workspace.busy && !widget.workspace.backgroundBusy && !categoryDragging) || widget.addingPending || widget.motionInputBlocked
+                    suppressHints:blocked || widget.taskDragging || activityCapture.opened
+                    onContextRequested:function(key){widget.requestBrowse({kind:"context",key:key})}
+                    onCategoriesRequested:widget.openCategoryPicker()
+                    onOrderMenuRequested:function(category,anchor,position){widget.showCategoryOrder(category,anchor,position)}
+                    onReorderRequested:function(category,direction){widget.reorderCategory(category,direction)}
+                    onDropBrowseRequested:widget.openDropCategories()
+                    onDetachRequested:function(id,version,context,profile){widget.confirmTaskDetach(id,version,context,profile)}
+                    onTaskMoved:function(destination){widget.movedTaskToCategory(destination)}
+                    onDropError:function(message){widget.taskError=message}
+                }
     Shortcut {sequences: [StandardKey.New];enabled: widget.active && !widget.controller.mini && !widget.commandInputBlocked && !widget.motionInputBlocked && !(widget.taskInspector && widget.taskInspector.visible);onActivated:{widget.addingTask=true;quickTitle.forceActiveFocus()}}
     Control {
         anchors.fill: parent
@@ -697,31 +790,9 @@ Window {
                     onCloseRequested:{opened=false;widgetMore.forceActiveFocus()}
                     onCreated:function(count){widget.taskError="";widget.activityNotice=qsTr("已创建%1项，按各自日期安排").arg(count);activityNoticeTimer.restart();if(widget.extractingQuickInput && quickTitle.text===widget.extractingQuickText && widget.draftContext && widget.draftContext.profile===widget.extractingQuickProfile)quickTitle.clear();widget.extractingQuickInput=false;widget.extractingQuickText="";widget.extractingQuickProfile="";widgetMore.forceActiveFocus()}
                 }
-                WidgetCategoryRail {
-                    id:navigationBar;objectName:"widgetCategoryNavigation"
-                    anchors.left:parent.left;anchors.top:parent.top;anchors.bottom:parent.bottom
-                    width:expanded ? Math.min(panelContent.width-16,Math.ceil(192*Theme.scale)) : widget.categoryRailWidth;visible:widget.categoryRailWidth>0
-                    z:4
-                    draggingTask:widget.taskDragging
-                    menuOpen:categoryOrderMenu.visible
-                    onDismissRequested:todayList.forceActiveFocus(Qt.OtherFocusReason)
-                    dividerOpacity:surface.panelAlpha
-                    workspace:widget.workspace
-                    blocked:widget.categoryPickerOpen || widget.workspace.busy || widget.addingPending || widget.motionInputBlocked
-                    suppressHints:blocked || widget.taskDragging || activityCapture.opened
-                    onContextRequested:function(key){widget.requestBrowse({kind:"context",key:key})}
-                    onCategoriesRequested:widget.openCategoryPicker()
-                    onOrderMenuRequested:function(category,anchor,position){widget.showCategoryOrder(category,anchor,position)}
-                    onReorderRequested:function(category,direction){widget.reorderCategory(category,direction)}
-                    onDropBrowseRequested:widget.openDropCategories()
-                    onDetachRequested:function(id,version,context,profile){widget.confirmTaskDetach(id,version,context,profile)}
-                    onTaskMoved:function(destination){widget.movedTaskToCategory(destination)}
-                    onDropError:function(message){widget.taskError=message}
-                }
               ColumnLayout {
                 enabled:(!widget.categoryPickerOpen || widget.taskDragging) && !activityCapture.opened
                 anchors.fill: parent;anchors.margins: Theme.panelPadding
-                anchors.leftMargin:Theme.panelPadding+widget.categoryRailWidth
                 spacing: Theme.fieldGap
                 GridLayout {
                     id: header
@@ -818,7 +889,9 @@ Window {
                 }
                 ActionButton {id:retryBrowse;Layout.fillWidth:true;visible:widget.workspace.widgetPreferencesUnsaved;symbol:"reset";text:qsTr("重试保存浏览设置");onClicked:widget.workspace.retryWidgetBrowsePreferences()}
                 Item {
+                    id:taskBody
                     Layout.fillWidth: true;Layout.fillHeight: true
+                    Layout.leftMargin: widget.categoryRailWidth
                     // A wrapped error row plus a taller CJK header can squeeze this to
                     // zero height; keep at least one row visible so verifyLayout()'s
                     // todayList.height>=24 check reflects a usable widget.
@@ -907,13 +980,15 @@ Window {
                   }
                   RowLayout {
                     Layout.fillWidth:true;spacing:4
-                    ActionButton {id: addTask;objectName: "widgetAdd";Layout.fillWidth:true;Layout.minimumWidth:32;contentAlignment:Qt.AlignLeft;visible:!widget.addingTask;symbol: "plus";text: qsTr("添加任务");enabled: widget.workspace.ready;onClicked:{widget.categoryPickerOpen=false;widget.addingTask=true;quickTitle.forceActiveFocus()}}
+                    ActionButton {id: addTask;objectName: "widgetAdd";Layout.minimumWidth:32;contentAlignment:Qt.AlignLeft;visible:!widget.addingTask;symbol: "plus";Accessible.name: qsTr("添加任务");enabled: widget.workspace.ready;onClicked:{widget.categoryPickerOpen=false;widget.addingTask=true;quickTitle.forceActiveFocus()}}
                     TextField {
-                        id:quickTitle;objectName:"widgetQuickTitle";Layout.fillWidth:true;Layout.minimumWidth:0;visible:widget.addingTask
+                        id:quickTitle;objectName:"widgetQuickTitle";Layout.fillWidth:true;Layout.minimumWidth:0
+                        onActiveFocusChanged:if(activeFocus)widget.addingTask=true
                         background: DS.FieldSurface {quietOutline:true;color:Theme.content;focused:quickTitle.activeFocus;enabledField:quickTitle.enabled}
-                        placeholderText:qsTr("添加到%1，Enter 保存").arg(widget.workspace.widgetContextTitle);Accessible.name:qsTr("小窗快速添加任务")
+                        placeholderText:width<128*Theme.scale ? qsTr("添加…") : width<230*Theme.scale ? qsTr("记下一件事…") : qsTr("记下一件事，Enter 添加")
+                        Accessible.name:qsTr("快速添加到 %1").arg(widget.workspace.widgetContextTitle)
                         readOnly:widget.addingPending;enabled:widget.workspace.ready
-                        onTextChanged:{if(!text.trim().length)widget.draftContext=null;else if(!widget.draftContext)widget.draftContext=widget.captureDraftContext()}
+                        onTextChanged:{if(text.length)widget.addingTask=true;if(!text.trim().length)widget.draftContext=null;else if(!widget.draftContext)widget.draftContext=widget.captureDraftContext()}
                         onAccepted:widget.submitTask()
                         Keys.onEscapePressed:if(!text.length && !widget.addingPending){widget.addingTask=false;addTask.forceActiveFocus()}
                     }

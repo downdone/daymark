@@ -47,6 +47,7 @@ QSize WidgetViewModel::formSize(int form) const
     if(form==WidgetPresentation::Ball)return {m_ballDiameter,m_ballDiameter};
     if(form==WidgetPresentation::Mini)return {m_miniSize.width(),m_miniHeight};
     const auto body=m_floatingSize.expandedTo(m_panelMinimum);
+    if (m_bookmarkLayout) return body;
     const auto available=screens();
     int maxWidth=available.isEmpty()?body.width()+m_panelSidebarWidth:available.first().available.width();
     for(const auto& screen:available)if(screen.id==m_anchor.screen)maxWidth=screen.available.width();
@@ -70,7 +71,7 @@ void WidgetViewModel::captureUserGeometry()
     if(index<0)index=available.isEmpty()?-1:0;if(index<0)return;
     m_anchor=WidgetPlacementPolicy::capture(rect,available[index]);m_anchorValid=true;
     if(m_renderForm==WidgetPresentation::Panel)
-        m_floatingSize=(rect.size()-QSize(panelSidebarWidth(),0)).expandedTo(QSize(MinimumPanelWidth,190));
+        m_floatingSize=(rect.size()-QSize(m_bookmarkLayout ? 0 : panelSidebarWidth(),0)).expandedTo(QSize(MinimumPanelWidth,190));
     m_appliedGeometry=actual;
 }
 void WidgetViewModel::watchGeometry()
@@ -83,6 +84,8 @@ bool WidgetViewModel::attachWindow(QWindow* window)
 {
     if(m_window)disconnect(m_window,nullptr,this,nullptr);
     m_anchorValid=false;
+    m_regionDirty=false;
+    m_pendingBookmarkFaces.clear();
     m_window=nullptr;m_renderForm=WidgetPresentation::Panel;m_pendingCollapse=false;m_panelMotion=false;m_visualPending=false;
     if(!accept(m_platform.prepare(window)) || !accept(m_platform.setAlwaysOnTop(window,true))){emit stateChanged();return false;}
     m_window=window;m_floatingSize=window->size();m_presentation={};
@@ -118,6 +121,8 @@ bool WidgetViewModel::attachWindow(QWindow* window)
             m_autoCompact=m_settings->value("widget/v2/autoCompact",false).toBool();
             m_requestedVisible=m_settings->value("widget/v2/visible",true).toBool();
             m_floatingSize=m_settings->value("widget/v2/panelSize",QSize(340,360)).toSize().expandedTo(QSize(MinimumPanelWidth,190));
+            m_bookmarkSizeStored=m_settings->contains("widget/v3/panelSize");
+            if (m_bookmarkSizeStored) m_floatingSize=m_settings->value("widget/v3/panelSize").toSize().expandedTo(m_panelMinimum);
             m_miniSize.setWidth(qBound(260,m_settings->value("widget/v2/miniWidth",340).toInt(),1200));
             m_presentation.setEnabled(m_settings->value("widget/v2/enabledForms",3).toInt());
             m_presentation.select(m_settings->value("widget/v2/selectedForm",0).toInt());
@@ -166,7 +171,7 @@ bool WidgetViewModel::applyPresentation(const WidgetPresentation& candidate,bool
     m_panelMotion=visual && (oldRender!=candidate.effective || oldMotion) && (oldRender==WidgetPresentation::Panel || candidate.effective==WidgetPresentation::Panel || oldMotion);
     if(!m_pendingCollapse)m_renderForm=candidate.effective;
     m_geometryChanging=true;
-    if(m_visualTransitions)m_layout=WidgetPlacementPolicy::canvasLayout(m_anchor,{formSize(0),formSize(1),formSize(2)},candidate.enabled,screens());
+    if(m_visualTransitions)m_layout=WidgetPlacementPolicy::canvasLayout(m_anchor,{formSize(0),formSize(1),formSize(2)},candidate.enabled,screens(),m_bookmarkReserve);
     else {
         m_layout.canvas=WidgetPlacementPolicy::resolve(m_anchor,formSize(m_renderForm),screens());
         for(int form=0;form<3;++form)m_layout.forms[form]=QRect(QPoint(),formSize(form));
@@ -302,9 +307,47 @@ void WidgetViewModel::setPanelSidebarWidth(int width)
 }
 void WidgetViewModel::setRevealRegion(const QRect& rectangle,double radius)
 {
-    if(!m_window || m_geometryChanging || rectangle.isEmpty())return;
-    m_pendingRegion=rectangle;m_pendingRadius=radius;m_regionDirty=true;
-    if(!qobject_cast<QQuickWindow*>(m_window.data()))commitRevealRegion();
+    setBookmarkRegion(rectangle, radius, {}, m_transitionId);
+}
+void WidgetViewModel::configureBookmarks(int width, int reserve, int legacyWidth)
+{
+    width=qBound(0,width,240);
+    reserve=qBound(0,reserve,240);
+    if (m_bookmarkLayout && width==m_panelSidebarWidth && reserve==m_bookmarkReserve) return;
+    const auto oldSize=m_floatingSize;
+    const int oldWidth=m_panelSidebarWidth, oldReserve=m_bookmarkReserve;
+    const bool oldLayout=m_bookmarkLayout;
+    if (!oldLayout && !m_bookmarkSizeStored && m_settings && m_settings->contains("widget/v2/enabledForms"))
+        m_floatingSize.rwidth()+=qBound(0,legacyWidth,240);
+    m_bookmarkLayout=true;
+    m_panelSidebarWidth=width;
+    m_bookmarkReserve=reserve;
+    if (m_window && !applyPresentation(m_presentation,false)) {
+        m_floatingSize=oldSize;
+        m_bookmarkLayout=oldLayout;
+        m_panelSidebarWidth=oldWidth;
+        m_bookmarkReserve=oldReserve;
+        emit stateChanged();
+    }
+}
+void WidgetViewModel::setBookmarkRegion(const QRect& panel, double radius, const QVariantList& faces, int transition)
+{
+    if (!m_window || panel.isEmpty() || transition!=m_transitionId) return;
+    QList<QRect> visible;
+    if (m_presentation.effective==WidgetPresentation::Panel && !m_visualPending) {
+        for (const auto& face : faces) {
+            const QRect r=face.toRect();
+            if (!r.isEmpty() && r.right()<panel.left() && r.left()>=panel.left()-m_bookmarkReserve && r.top()>=panel.top() && r.bottom()<=panel.bottom())
+                visible.append(r);
+        }
+    }
+    if (m_pendingRegion==panel && m_pendingRadius==radius && m_pendingBookmarkFaces==visible && !m_window->mask().isEmpty()) return;
+    m_pendingRegion=panel;
+    m_pendingRadius=radius;
+    m_pendingBookmarkFaces=std::move(visible);
+    m_regionDirty=true;
+    if (auto* quick=qobject_cast<QQuickWindow*>(m_window.data())) quick->update();
+    else commitRevealRegion();
 }
 void WidgetViewModel::commitRevealRegion()
 {
@@ -312,7 +355,9 @@ void WidgetViewModel::commitRevealRegion()
     if(QGuiApplication::platformName()==QStringLiteral("offscreen") || QGuiApplication::platformName()==QStringLiteral("minimal"))return;
     const auto rect=m_pendingRegion.intersected(QRect(QPoint(),m_window->size()));if(rect.isEmpty())return;
     QPainterPath path;const auto radius=qBound(0.,m_pendingRadius,qMin(rect.width(),rect.height())/2.);
-    path.addRoundedRect(QRectF(rect),radius,radius);const QRegion region(path.toFillPolygon().toPolygon());
+    path.addRoundedRect(QRectF(rect),radius,radius);
+    QRegion region(path.toFillPolygon().toPolygon());
+    for (const auto& face : m_pendingBookmarkFaces) region+=face.intersected(QRect(QPoint(),m_window->size()));
     if(m_window->mask()!=region)m_window->setMask(region);
 }
 bool WidgetViewModel::setAlwaysOnTop(bool enabled){const bool ok=accept(m_platform.setAlwaysOnTop(m_window,enabled));emit stateChanged();return ok;}
@@ -357,12 +402,13 @@ void WidgetViewModel::resizePanel(const QPointF& globalPosition)
 {
     if(!m_resizing || !m_window)return;
     const auto delta=(globalPosition-m_resizeCursor).toPoint();
-    auto rect=m_resizeOrigin;rect.setSize((m_resizeOrigin.size()+QSize(delta.x(),delta.y())).expandedTo(m_panelMinimum+QSize(panelSidebarWidth(),0)));
+    const QSize extra(m_bookmarkLayout ? 0 : panelSidebarWidth(),0);
+    auto rect=m_resizeOrigin;rect.setSize((m_resizeOrigin.size()+QSize(delta.x(),delta.y())).expandedTo(m_panelMinimum+extra));
     const auto available=screens();const int index=WidgetPlacementPolicy::screenFor(rect,available);if(index<0)return;
     const auto screen=available[index];const auto bounds=screen.available;
     const QPoint at(m_anchor.right?rect.x()+rect.width():rect.x(),m_anchor.bottom?rect.y()+rect.height():rect.y());
     const auto oldSize=m_floatingSize;const auto oldAnchor=m_anchor;
-    m_floatingSize=rect.size()-QSize(panelSidebarWidth(),0);m_anchor={screen.id,bounds,{double(at.x()-bounds.x())/qMax(1,bounds.width()),double(at.y()-bounds.y())/qMax(1,bounds.height())},oldAnchor.right,oldAnchor.bottom};
+    m_floatingSize=rect.size()-extra;m_anchor={screen.id,bounds,{double(at.x()-bounds.x())/qMax(1,bounds.width()),double(at.y()-bounds.y())/qMax(1,bounds.height())},oldAnchor.right,oldAnchor.bottom};
     if(!applyPresentation(m_presentation,false)){m_floatingSize=oldSize;m_anchor=oldAnchor;}
 }
 void WidgetViewModel::finishMove(){m_pointerMoving=false;m_moveTimer.stop();if(m_moving){m_resizing=false;captureUserGeometry();m_moving=false;normalizeGeometry();emit stateChanged();scheduleAutomatic();}}
@@ -398,7 +444,7 @@ void WidgetViewModel::saveSettings()
     QVariantList history;for(const auto form:m_presentation.history)history.append(int(form));m_settings->setValue("widget/v2/history",history);
     m_settings->setValue("widget/v2/enabledForms",m_presentation.enabled);m_settings->setValue("widget/v2/selectedForm",int(m_presentation.selected));
     m_settings->setValue("widget/v2/autoCompact",m_autoCompact);m_settings->setValue("widget/v2/visible",m_requestedVisible);
-    m_settings->setValue("widget/v2/panelSize",m_floatingSize);m_settings->setValue("widget/v2/miniWidth",m_miniSize.width());
+    m_settings->setValue(m_bookmarkLayout ? "widget/v3/panelSize" : "widget/v2/panelSize",m_floatingSize);m_settings->setValue("widget/v2/miniWidth",m_miniSize.width());
     m_settings->setValue("widget/v2/screen",m_anchor.screen);m_settings->setValue("widget/v2/available",m_anchor.reference);
     m_settings->setValue("widget/v2/anchor",m_anchor.fraction);m_settings->setValue("widget/v2/right",m_anchor.right);m_settings->setValue("widget/v2/bottom",m_anchor.bottom);
     m_settings->setValue("widget/alwaysOnTop",alwaysOnTop());m_settings->setValue("widget/desktopPinned",desktopPinned());

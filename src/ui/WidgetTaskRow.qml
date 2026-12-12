@@ -44,6 +44,7 @@ ItemDelegate {
     }
     objectName: "widgetTask-"+taskId
     readonly property bool parentOutsideView: taskDepth===0 && parentTitle.length>0
+    readonly property bool wrapCompactTitle: Theme.scale>=1.5 && width<218
     readonly property string summary: [parentOutsideView ? parentTitle : "", arrangementSummary].filter(value => value.length>0).join(" · ")
     function complete() {
         if(!workspace.ready || workspace.busy || completing)return
@@ -170,9 +171,12 @@ ItemDelegate {
                 }
                 Label {
                     id: titleLabel
+                    objectName:"widgetTaskTitle"
                     Layout.fillWidth: true;Layout.minimumWidth: 0
                     text: row.title;textFormat: Text.PlainText;font.pixelSize: Theme.listTitleSize
                     font.strikeout: row.removing || row.isDone;color: row.removing || row.isDone ? Theme.secondary : Theme.text
+                    wrapMode:row.wrapCompactTitle ? Text.Wrap : Text.NoWrap
+                    maximumLineCount:row.wrapCompactTitle ? 2 : 1
                     elide: Text.ElideRight
                 }
                 AppIcon {visible: row.important;name: "flag";ink: Theme.catalogColor("orange");Layout.preferredWidth: Theme.iconSize;Layout.preferredHeight: Theme.iconSize;Accessible.name: qsTr("特别关注")}

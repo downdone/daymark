@@ -3,8 +3,15 @@
 #include "platform/common/NativeWindowLayer.h"
 #include "platform/common/DesktopTray.h"
 #include <QAction>
+#include <QApplication>
 #include <QCursor>
 #include <QDir>
+#include <QProcess>
+#include <QScreen>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <cstdio>
+#endif
 
 #include <QSignalSpy>
 #include <QWindow>
@@ -46,6 +53,71 @@ public:
 class WidgetWindowTest : public QObject {
     Q_OBJECT
 private slots:
+    void bookmarkGutterPreservesPanelAnchorAndIsClampedToTheScreen()
+    {
+        const QList<WidgetScreen> screens={{"left",QRect(-1280,0,1280,800)}};
+        const std::array<QSize,3> sizes={QSize(280,360),QSize(300,64),QSize(36,36)};
+        for (const int left : {-1280,-1260,-1090,-310}) {
+            const QRect panel(left,100,280,360);
+            const auto anchor=WidgetPlacementPolicy::capture(panel,screens.front());
+            const auto layout=WidgetPlacementPolicy::canvasLayout(anchor,sizes,3,screens,84);
+            QCOMPARE(layout.forms[0].translated(layout.canvas.topLeft()),panel);
+            QVERIFY(layout.canvas.left()>=screens.front().available.left());
+            QVERIFY(layout.canvas.left()<=panel.left());
+            QVERIFY(layout.forms[0].left()<=84);
+        }
+    }
+    void nativeBookmarkMaskLeavesGapsAndDropsFacesOnMini()
+    {
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName()!=QStringLiteral("windows")) QSKIP("Requires the native Windows platform plugin");
+        const auto screen=QGuiApplication::primaryScreen()->availableGeometry();
+        const auto origin=screen.topLeft()+QPoint(180,100);
+        QtWindowPlatform platform;
+        QWindow window;
+        window.setGeometry(QRect(origin,QSize(340,360)));
+        WidgetViewModel model(platform);
+        QVERIFY(model.attachWindow(&window));
+        model.enableVisualTransitions();
+        model.configureBookmarks(36,84,44);
+        const QRect panel=model.panelRect();
+        QVERIFY(panel.x()>=16);
+        const QRect first(panel.x()-16,panel.y()+90,16,24);
+        const QRect second(panel.x()-16,panel.y()+125,16,24);
+        const auto canvas=window.geometry();
+        QProcess underlay;
+        underlay.start(QCoreApplication::applicationFilePath(),{
+            QStringLiteral("--bookmark-underlay"),QString::number(canvas.x()),QString::number(canvas.y()),
+            QString::number(canvas.width()),QString::number(canvas.height())});
+        QVERIFY(underlay.waitForReadyRead(5000));
+        bool ok=false;
+        const auto underlayHandle=underlay.readLine().trimmed().toULongLong(&ok);
+        QVERIFY(ok && underlayHandle);
+        QVERIFY(model.setVisible(true));
+        model.setBookmarkRegion(panel,12,{first,second},model.transitionId());
+        QVERIFY(window.mask().contains(first.center()));
+        QVERIFY(window.mask().contains(second.center()));
+        QVERIFY(!window.mask().contains(QPoint(first.center().x(),first.bottom()+5)));
+        QVERIFY(nativeWindowRegionMatches(&window,window.mask().boundingRect()));
+        const auto widget=reinterpret_cast<HWND>(window.winId());
+        RECT raw{};
+        QVERIFY(GetWindowRect(widget,&raw));
+        const double scale=window.devicePixelRatio();
+        const auto at=[&](const QPoint& p) {return WindowFromPoint({raw.left+qRound(p.x()*scale), raw.top+qRound(p.y()*scale)});};
+        const QPoint gap(first.center().x(),first.bottom()+5);
+        QTRY_VERIFY_WITH_TIMEOUT(at(first.center())==widget,3000);
+        QCOMPARE(at(gap),reinterpret_cast<HWND>(underlayHandle));
+        QCOMPARE(window.geometry(),canvas);
+        QVERIFY(model.selectForm(1));
+        model.setBookmarkRegion(model.miniRect(),12,{first,second},model.transitionId());
+        QVERIFY(!window.mask().contains(first.center()));
+        QCOMPARE(window.geometry(),canvas);
+        underlay.terminate();
+        if (!underlay.waitForFinished(1000)) {underlay.kill();underlay.waitForFinished(2000);}
+#else
+        QSKIP("Requires Win32 hit testing");
+#endif
+    }
     void narrowPanelWidthPersistsWithoutShrinkingOtherForms()
     {
         QTemporaryDir dir;
@@ -584,5 +656,22 @@ private slots:
     }
 };
 
-QTEST_MAIN(WidgetWindowTest)
+int main(int argc,char** argv)
+{
+    QApplication app(argc,argv);
+#ifdef Q_OS_WIN
+    const auto args=app.arguments();
+    if (args.size()==6 && args[1]==QStringLiteral("--bookmark-underlay")) {
+        QWindow underlay;
+        underlay.setFlags(Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool);
+        underlay.setGeometry(args[2].toInt(),args[3].toInt(),args[4].toInt(),args[5].toInt());
+        underlay.show();
+        QTimer::singleShot(0,&app,[&] {std::printf("%llu\n",static_cast<unsigned long long>(underlay.winId()));std::fflush(stdout);});
+        QTimer::singleShot(10000,&app,&QCoreApplication::quit);
+        return app.exec();
+    }
+#endif
+    WidgetWindowTest test;
+    return QTest::qExec(&test,argc,argv);
+}
 #include "WidgetWindowTest.moc"

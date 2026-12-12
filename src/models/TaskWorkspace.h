@@ -46,6 +46,23 @@ private:
     QHash<QString,QString> m_groupHeaders;
 };
 
+class WidgetCategoryModel : public QAbstractListModel {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Owned by TaskWorkspace")
+public:
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex& parent={}) const override { return parent.isValid() ? 0 : m_rows.size(); }
+    QVariant data(const QModelIndex& index, int role) const override;
+    QHash<int,QByteArray> roleNames() const override { return {{Qt::UserRole, "categoryRow"}}; }
+    Q_INVOKABLE QVariantMap entry(int row) const { return row>=0 && row<m_rows.size() ? m_rows.at(row) : QVariantMap{}; }
+    Q_INVOKABLE int indexOf(const QString& key) const;
+    void replace(const QList<QVariantMap>& rows, const QString& profile);
+private:
+    QList<QVariantMap> m_rows;
+    QString m_profile;
+};
+
 class TaskWorker;
 class TaskWorkspace : public QObject {
     Q_OBJECT
@@ -69,6 +86,7 @@ class TaskWorkspace : public QObject {
     Q_PROPERTY(bool widgetCategoryToday READ widgetCategoryToday NOTIFY widgetBrowseChanged)
     Q_PROPERTY(bool widgetShowShortcuts READ widgetShowShortcuts NOTIFY widgetBrowseChanged)
     Q_PROPERTY(QVariantList widgetCategories READ widgetCategories NOTIFY widgetCategoriesChanged)
+    Q_PROPERTY(daymark::WidgetCategoryModel* widgetCategoryRows READ widgetCategoryRows CONSTANT)
     Q_PROPERTY(QString profileGeneration READ profileGeneration NOTIFY profileGenerationChanged)
     Q_PROPERTY(QVariantList widgetShortcuts READ widgetShortcuts NOTIFY widgetBrowseChanged)
     Q_PROPERTY(QString firstWidgetTitle READ firstWidgetTitle NOTIFY widgetBrowseChanged)
@@ -174,6 +192,8 @@ public:
     bool widgetCategoryToday() const {return m_widgetCategoryToday;}
     bool widgetShowShortcuts() const {return m_widgetShowShortcuts;}
     QVariantList widgetCategories() const;
+    WidgetCategoryModel* widgetCategoryRows() { return &m_widgetCategoryRows; }
+    Q_INVOKABLE bool setWidgetCategoryAlias(const QString& key, const QString& alias, const QString& profile);
     QVariantList widgetShortcuts() const;
     QString firstWidgetTitle() const {for(const auto& t:m_widgetTasks.items())if(t.status==QStringLiteral("OPEN"))return t.title;return {};}
     Q_INVOKABLE bool setWidgetContext(const QString& key);
@@ -433,6 +453,9 @@ private:
     bool m_widgetCategoryToday=false,m_widgetShowShortcuts=true,m_widgetShortcutsInitialized=false;
     QStringList m_widgetShortcutKeys;
     QVariantList m_widgetCatalog;
+    WidgetCategoryModel m_widgetCategoryRows;
+    QVariantMap m_widgetCategoryAliases;
+    void refreshWidgetCategoryRows();
     QHash<QString,qsizetype> m_widgetRows;
     QList<Task> m_cache;
     QHash<QString,qint64> m_committedTaskVersions,m_committedCatalogVersions,m_committedCycleVersions;
