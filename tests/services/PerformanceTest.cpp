@@ -84,13 +84,13 @@ private slots:
         QVERIFY(sync::Journal(db).record(delta.value.first,delta.value.second).ok());
         qInfo()<<"account 10k sparse edit capture + journal ms"<<clock.elapsed();
         QVERIFY(db.rollback());
-        const auto small=sync::commandsBetween(delta.value.first,delta.value.second);
-        QCOMPARE(small.dirty.size(),1);
+        const auto deltaCommands=sync::commandsBetween(delta.value.first,delta.value.second);
+        QCOMPARE(deltaCommands.dirty.size(),1);
         QVERIFY(delta.value.second.entities.size()<10);
         const auto reference=sync::commandsBetween(original.value,complete.value);
-        QCOMPARE(small.commands,reference.commands);
-        QCOMPARE(small.dirty,reference.dirty);
-        QCOMPARE(small.unsupported,reference.unsupported);
+        QCOMPARE(deltaCommands.commands,reference.commands);
+        QCOMPARE(deltaCommands.dirty,reference.dirty);
+        QCOMPARE(deltaCommands.unsupported,reference.unsupported);
         for(const auto& key:reference.dirty){
             QCOMPARE(delta.value.first.entities.value(key),original.value.entities.value(key));
             QCOMPARE(delta.value.second.entities.value(key),complete.value.entities.value(key));
