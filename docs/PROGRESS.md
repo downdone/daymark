@@ -1,5 +1,9 @@
 # Daymark 当前进度
 
+## 4.3.3 Windows 已发布（2027-01-01）
+
+[正式候选](https://github.com/downdone/daymark/actions/runs/53082419952)对应提交 3bc7945。Windows x64 CTest 56/56、QML 生命周期 4/4、打包均通过。账号同步、主分支及源码流水线成功。[正式发布](https://github.com/downdone/daymark/actions/runs/53084727737)完成项目自签名、独立部署、匿名安装与 4.3.0 → 4.3.3 公开升级验收。已核对[最新发行页](https://github.com/downdone/daymark/releases/tag/v4.3.3)的安装包、便携包、校验文件和签名更新清单。真实用户网络、物理多屏、读屏与非 Windows 平台未补验。
+
 ## 4.3.3 Windows 修正
 
 4.3.2 候选 53079686203 编译通过，55/56，年历测试在 2027 年进入当前年后查找 2026 年日期。UX39 固定测试年份，保留跨月日期唯一选中、焦点及独立年历回到今天的检查。
