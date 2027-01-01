@@ -1,0 +1,27 @@
+# Check direct includes even when all layers share the same static library.
+set(root "${CMAKE_CURRENT_LIST_DIR}/../src")
+foreach(layer IN ITEMS domain persistence)
+    file(GLOB_RECURSE sources "${root}/${layer}/*.cpp" "${root}/${layer}/*.h" "${root}/${layer}/*.hpp")
+    if(NOT sources)
+        message(FATAL_ERROR "Missing source layer: ${layer}")
+    endif()
+    foreach(source IN LISTS sources)
+        file(STRINGS "${source}" lines REGEX "^[ \t]*#[ \t]*include")
+        foreach(line IN LISTS lines)
+            if(line MATCHES [[["<](\.\./)*(services|models|app|ui|sync|telemetry|update)/]]
+                OR (layer STREQUAL "domain" AND line MATCHES [[["<](\.\./)*(persistence/|platform/|QSql|QQml|QQuick|QtSql|QtQml|QtQuick)]]))
+                message(FATAL_ERROR "${source} violates the ${layer} boundary: ${line}")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
+
+# Adapters consume ports, never a concrete presentation model.
+file(GLOB adapters "${root}/ports/*.h" "${root}/platform/common/DesktopTray.*")
+list(APPEND adapters "${root}/sync/Coordinator.h" "${root}/telemetry/Controller.h")
+foreach(source IN LISTS adapters)
+    file(STRINGS "${source}" upstream REGEX [[^[ 	]*#[ 	]*include.*(models/|TaskWorkspace\.h|WidgetViewModel\.h)]])
+    if(upstream)
+        message(FATAL_ERROR "${source} depends on a concrete UI model: ${upstream}")
+    endif()
+endforeach()

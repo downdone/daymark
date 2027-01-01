@@ -1,33 +1,19 @@
+#include "domain/ScheduleRules.h"
+#include "TaskService.h"
+#include "RecurrenceService.h"
 #include "EventService.h"
 #include <QSet>
 #include <algorithm>
 namespace daymark {
 CalendarEvent EventService::projection(const Task& task)
 {
-    const auto& s=*task.schedule;CalendarEvent e;e.id=task.id;e.title=task.title;e.notes=task.notes;e.rowVersion=task.rowVersion;e.materialized=true;e.allDay=s.allDay;e.startOn=s.startOn;e.endOn=s.endOn;e.startUtc=s.startUtc;e.endUtc=s.endUtc;e.timeZone=s.timeZone;e.alertMinutes=s.alertMinutes;e.links=task.links;
-    if(task.repeat && task.repeat->active){e.repeatFrequency=task.repeat->frequency;e.repeatInterval=task.repeat->interval;e.repeatUntil=task.repeat->end;}return e;
+    return ScheduleRules::projection(task);
 }
-
 QString EventService::occurrenceKey(const CalendarEvent& e)
 {return e.allDay?e.startOn.toString(Qt::ISODate):e.startUtc.toUTC().toString(Qt::ISODateWithMs);}
-Result<void> EventService::validate(const CalendarEvent& e)
+Result<void> EventService::validate(const CalendarEvent& event)
 {
-    auto invalid=[](const QString& key){return Result<void>::failure(ErrorCode::ValidationError,key);};
-    if(e.title.trimmed().isEmpty() || e.title.toUcs4().size()>512)return invalid(QStringLiteral("titleInvalid"));
-    if(e.rowVersion<1)return invalid(QStringLiteral("eventInvalid"));
-    if(e.allDay) {
-        if(!e.startOn.isValid() || !e.endOn.isValid() || e.endOn<=e.startOn || e.startUtc.isValid() || e.endUtc.isValid() || !e.timeZone.isEmpty())return invalid(QStringLiteral("eventRange"));
-    } else if(e.startOn.isValid() || e.endOn.isValid() || !e.startUtc.isValid() || !e.endUtc.isValid() || e.endUtc<=e.startUtc || !QTimeZone(e.timeZone.toUtf8()).isValid())return invalid(QStringLiteral("eventRange"));
-    const QStringList frequencies={"NONE","DAILY","WEEKLY","MONTHLY","YEARLY"};
-    const auto anchor=e.allDay?e.startOn:e.startUtc.toTimeZone(QTimeZone(e.timeZone.toUtf8())).date();
-    const int duration=e.allDay?e.startOn.daysTo(e.endOn):int(e.startUtc.secsTo(e.endUtc)/86400);
-    if(!frequencies.contains(e.repeatFrequency) || e.repeatInterval<1 || e.repeatInterval>365 || !QList<int>{-1,0,5,15,30,60,1440}.contains(e.alertMinutes) || (e.repeatUntil.isValid() && e.repeatUntil<anchor) || (e.repeatFrequency!="NONE" && duration>366))return invalid(QStringLiteral("eventSeriesInvalid"));
-    QSet<QString> ids;
-    for(const auto& link:e.links) {
-        if(link.taskId.isEmpty() || ids.contains(link.taskId) || (link.role!=QStringLiteral("preparation") && link.role!=QStringLiteral("followup")))return invalid(QStringLiteral("eventInvalid"));
-        ids.insert(link.taskId);
-    }
-    return {};
+    return ScheduleRules::validate(event);
 }
 Result<QDateTime> EventService::localInstant(const QString& input,const QString& zoneId)
 {
@@ -88,8 +74,57 @@ Result<QVariantList> EventService::claimReminders()
 {
     return m_repository.claimTaskReminders(m_clock.nowUtc().toUTC().toString(Qt::ISODateWithMs));
 }
-Result<void> EventService::save(CalendarEvent e)
-{e.title=e.title.trimmed();const auto valid=validate(e);if(!valid.ok())return valid;return m_repository.save(e,m_clock.nowUtc().toString(Qt::ISODateWithMs));}
+namespace {
+// Pin every step of a calendar command to the same instant.
+class CommandClock final : public IClock {
+public:
+    explicit CommandClock(QDateTime now):at(std::move(now)){}
+    QDate localToday() const override { return at.toLocalTime().date(); }
+    QDateTime nowUtc() const override { return at; }
+private:
+    const QDateTime at;
+};
+
+TaskPatch calendarPatch(const CalendarEvent& event,const Task& task)
+{
+    TaskPatch patch;patch.title=FieldPatch<QString>::set(event.title);patch.notes=FieldPatch<QString>::set(event.notes);patch.links=FieldPatch<QList<TaskLink>>::set(event.links);
+    patch.calendarSeries=true;
+    TaskSchedule s;s.allDay=event.allDay;s.startOn=event.startOn;s.endOn=event.endOn;s.startUtc=event.startUtc;s.endUtc=event.endUtc;s.timeZone=event.timeZone;s.alertMinutes=event.alertMinutes;patch.schedule=FieldPatch<TaskSchedule>::set(s);
+    const auto anchor=s.allDay?s.startOn:s.startUtc.toTimeZone(QTimeZone(s.timeZone.toUtf8())).date();patch.startOn=FieldPatch<QDate>::set(anchor);
+    if(event.repeatFrequency!=QStringLiteral("NONE")){
+        RecurrenceRule r;r.frequency=event.repeatFrequency;r.interval=event.repeatInterval;r.end=event.repeatUntil;r.anchor=anchor;r.weekdays=1<<(anchor.dayOfWeek()-1);r.monthDay=anchor.day();r.yearMonth=anchor.month();if(task.repeat)r.rowVersion=task.repeat->rowVersion;
+        patch.repeat=FieldPatch<RecurrenceRule>::set(r);
+    }else if(task.repeat && task.repeat->active)patch.repeat=FieldPatch<RecurrenceRule>::clear();
+    return patch;
+}
+}
+
+Result<void> EventService::save(CalendarEvent event)
+{
+    event.title=event.title.trimmed();
+    const auto valid=validate(event);
+    if(!valid.ok())return valid;
+    CommandClock clock(m_clock.nowUtc());
+    return m_repository.transact([&](TaskRepository& tasks,RecurrenceRepository& rules)->Result<void>{
+        TaskService service(tasks,clock);
+        const bool creating=event.id.isEmpty();
+        const auto task=creating?service.create(event.title,QStringLiteral("anytime")):tasks.find(event.id);
+        if(!task.ok())return {task.error};
+        if(!creating && task.value.rowVersion!=event.rowVersion)
+            return Result<void>::failure(ErrorCode::Conflict,QStringLiteral("eventConflict"));
+        const auto saved=service.edit(task.value.id,task.value.rowVersion,calendarPatch(event,task.value));
+        if(!saved.ok())return {saved.error};
+        const auto generated=RecurrenceService(rules,tasks,clock).generate({},{},{},true);
+        return {generated.error};
+    });
+}
+
 Result<void> EventService::setDeleted(const QString& id,qint64 version,bool deleted)
-{return m_repository.setDeleted(id,version,deleted,m_clock.nowUtc().toString(Qt::ISODateWithMs));}
+{
+    CommandClock clock(m_clock.nowUtc());
+    return m_repository.transact([&](TaskRepository& tasks,RecurrenceRepository&)->Result<void>{
+        const auto action=deleted?QStringLiteral("delete"):QStringLiteral("restore");
+        return {TaskService(tasks,clock).changeState(id,version,action).error};
+    });
+}
 }

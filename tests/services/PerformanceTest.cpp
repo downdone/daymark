@@ -1,4 +1,6 @@
 #include "services/CalendarService.h"
+#include "sync/Journal.h"
+#include "persistence/TaskCycleRepository.h"
 #include "persistence/SqliteDatabase.h"
 #include <QElapsedTimer>
 #include <QSqlQuery>
@@ -12,6 +14,114 @@ using namespace daymark;
 class PerformanceTest:public QObject {
     Q_OBJECT
 private slots:
+    void accountMaintenanceBenchmark()
+    {
+        QTemporaryDir dir;
+        SqliteDatabase database;
+        QVERIFY(database.open(dir.filePath("account.sqlite")).ok());
+        auto db=database.connection();
+        QSqlQuery query(db);
+        QVERIFY(query.exec("INSERT INTO sync_profiles(profile_id,mode,server_origin,server_instance_id,user_id,dataset_id,data_epoch,generation,auth_state,installation_id,login_label,phase,initial_payload_json) "
+                           "VALUES('p','ACCOUNT','https://example.invalid','s','u','d',1,1,'AUTHENTICATED','i','test','BOOTSTRAP','{}')"));
+        QVERIFY(db.transaction());
+        query.prepare("INSERT INTO tasks(id,title,planning_state,sort_order,created_at_utc,updated_at_utc) VALUES(?,'synthetic','ACTIVE',?,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')");
+        for(int i=0;i<10000;++i){
+            query.bindValue(0,sync::uuid());
+            query.bindValue(1,i);
+            QVERIFY(query.exec());
+        }
+        QVERIFY(db.commit());
+        QElapsedTimer clock;
+        clock.start();
+        {
+            const auto before=sync::Mapping(db).capture();
+            QVERIFY(before.ok());
+            QVERIFY(before.value.entities.size()>=10000);
+            const auto first=clock.restart();
+            const auto now=QDateTime::currentDateTimeUtc();
+            const auto cycles=TaskCycleRepository(db).due(now,1);
+            QVERIFY(cycles.ok() && cycles.value.isEmpty());
+            const auto due=TaskRepository(db).claimDueReminders(now.toString(Qt::ISODateWithMs));
+            QVERIFY(due.ok() && due.value.isEmpty());
+            const auto work=clock.restart();
+            const auto after=sync::Mapping(db).capture();
+            QVERIFY(after.ok());
+            const auto second=clock.restart();
+            QVERIFY(sync::Journal(db).record(before.value,after.value).ok());
+            qInfo()<<"account 10k ms: before, maintenance, after, journal"<<first<<work<<second<<clock.elapsed();
+        }
+        const auto now=QDateTime::currentDateTimeUtc();
+        clock.restart();
+        const auto cycleProbe=TaskCycleRepository(db).due(now,1);
+        const auto reminderProbe=TaskRepository(db).mayHaveDueReminder(now);
+        QVERIFY(cycleProbe.ok() && cycleProbe.value.isEmpty());
+        QVERIFY(reminderProbe.ok() && !reminderProbe.value);
+        qInfo()<<"account 10k idle preflight us"<<clock.nsecsElapsed()/1000;
+        QVERIFY(query.exec("SELECT count(*) FROM sync_outbox") && query.next());
+        QCOMPARE(query.value(0).toInt(),0);
+        query.finish();
+        sync::Mapping mapping(db);
+        const auto edit=QStringLiteral("UPDATE tasks SET title='one edit',important=1,pinned=1,row_version=row_version+1 WHERE sort_order=5000");
+        QVERIFY(db.transaction());
+        clock.restart();
+        const auto original=mapping.capture();
+        QVERIFY(original.ok());
+        QVERIFY(query.exec(edit));
+        const auto complete=mapping.capture();
+        QVERIFY(complete.ok());
+        QVERIFY(sync::Journal(db).record(original.value,complete.value).ok());
+        qInfo()<<"account 10k full edit capture + journal ms"<<clock.elapsed();
+        QVERIFY(db.rollback());
+        QVERIFY(db.transaction());
+        clock.restart();
+        auto start=mapping.journalFrame();
+        QVERIFY(start.ok());
+        QVERIFY(query.exec(edit));
+        auto finish=mapping.journalFrame();
+        QVERIFY(finish.ok());
+        auto delta=mapping.journalGraphs(std::move(start.value),std::move(finish.value));
+        QVERIFY(delta.ok());
+        QVERIFY(sync::Journal(db).record(delta.value.first,delta.value.second).ok());
+        qInfo()<<"account 10k sparse edit capture + journal ms"<<clock.elapsed();
+        QVERIFY(db.rollback());
+        const auto small=sync::commandsBetween(delta.value.first,delta.value.second);
+        QCOMPARE(small.dirty.size(),1);
+        QVERIFY(delta.value.second.entities.size()<10);
+        const auto reference=sync::commandsBetween(original.value,complete.value);
+        QCOMPARE(small.commands,reference.commands);
+        QCOMPARE(small.dirty,reference.dirty);
+        QCOMPARE(small.unsupported,reference.unsupported);
+        for(const auto& key:reference.dirty){
+            QCOMPARE(delta.value.first.entities.value(key),original.value.entities.value(key));
+            QCOMPARE(delta.value.second.entities.value(key),complete.value.entities.value(key));
+            QCOMPARE(delta.value.second.localVersions.value(key),complete.value.localVersions.value(key));
+        }
+    }
+    void newChildRetainsParentAndOrdering()
+    {
+        QTemporaryDir dir;
+        SqliteDatabase database;
+        QVERIFY(database.open(dir.filePath("parent.sqlite")).ok());
+        auto db=database.connection();
+        QSqlQuery q(db);
+        const auto parent=sync::uuid(),child=sync::uuid();
+        q.prepare("INSERT INTO tasks(id,title,planning_state,sort_order,created_at_utc,updated_at_utc,parent_task_id) VALUES(?,'test','ACTIVE',0,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',?)");
+        q.bindValue(0,parent);q.bindValue(1,QVariant());QVERIFY(q.exec());
+        sync::Mapping mapping(db);
+        auto start=mapping.journalFrame();
+        QVERIFY(start.ok());
+        q.bindValue(0,child);q.bindValue(1,parent);QVERIFY(q.exec());
+        auto end=mapping.journalFrame();
+        QVERIFY(end.ok());
+        auto pair=mapping.journalGraphs(std::move(start.value),std::move(end.value));
+        QVERIFY(pair.ok());
+        QVERIFY(pair.value.first.entities.contains("task:"+parent));
+        const auto delta=sync::commandsBetween(pair.value.first,pair.value.second);
+        QVERIFY(!delta.unsupported);
+        QVERIFY(delta.dirty.contains("task:"+child));
+        QVERIFY(delta.dirty.contains("ordering_scope:"+sync::orderingId("task_siblings",parent)));
+        QVERIFY(!delta.dirty.contains("task:"+parent));
+    }
     void futureReminderPollingBenchmark()
     {
         QTemporaryDir directory;SqliteDatabase database;QVERIFY(database.open(directory.filePath("future-reminders.sqlite")).ok());auto connection=database.connection();QVERIFY(connection.transaction());QSqlQuery query(connection);

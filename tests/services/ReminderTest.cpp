@@ -60,7 +60,7 @@ private slots:
     void pendingQueueDoesNotInheritHistoryPageLimit() {
         QTemporaryDir dir;SqliteDatabase db;QVERIFY(db.open(dir.filePath("popup-burst.sqlite")).ok());ReminderClock clock;TaskRepository repo(db.connection());TaskService service(repo,clock);
         for(int i=0;i<55;++i){auto task=service.create(QString::number(i),"today");QVERIFY(task.ok());TaskPatch patch;patch.remindAtUtc=FieldPatch<QString>::set(clock.now.addSecs(60).toString(Qt::ISODateWithMs));QVERIFY(service.edit(task.value.id,task.value.rowVersion,patch).ok());}
-        clock.now=clock.now.addSecs(60);QCOMPARE(repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs)).value.size(),55);
+        clock.now=clock.now.addSecs(60);QVERIFY(repo.mayHaveDueReminder(clock.now).value);QCOMPARE(repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs)).value.size(),55);
         QCOMPARE(repo.reminderHistory().value.size(),50);const auto queue=repo.reminderCandidates();QVERIFY(queue.ok());QCOMPARE(queue.value.size(),55);
         QHash<QString,Task> index;for(const auto& task:repo.all().value)index.insert(task.id,task);
         QCOMPARE(ReminderPresentation::pending(queue.value,index,{},clock.now).size(),55);
@@ -78,7 +78,7 @@ private slots:
         clock.now=anchor.toUTC();const auto first=repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs));QVERIFY(first.ok());QCOMPARE(first.value.size(),1);QCOMPARE(repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs)).value.size(),0);
         auto current=repo.find(task.value.id);QVERIFY(current.ok());const auto next=QDateTime::fromString(current.value.remindAtUtc,Qt::ISODateWithMs).toTimeZone(zone);QCOMPARE(next.date(),QDate(2024,3,10));QCOMPARE(next.time(),QTime(9,0));
         clock.now=anchor.toUTC().addDays(100);const auto catchup=repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs));QVERIFY(catchup.ok());QCOMPARE(catchup.value.size(),1);QVERIFY(QDateTime::fromString(repo.find(task.value.id).value.remindAtUtc,Qt::ISODateWithMs)>clock.now);QCOMPARE(repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs)).value.size(),0);
-        current=repo.find(task.value.id);QVERIFY(service.changeState(current.value.id,current.value.rowVersion,QStringLiteral("complete")).ok());clock.now=clock.now.addDays(3);QCOMPARE(repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs)).value.size(),0);
+        current=repo.find(task.value.id);QVERIFY(service.changeState(current.value.id,current.value.rowVersion,QStringLiteral("complete")).ok());clock.now=clock.now.addDays(3);const auto idle=repo.mayHaveDueReminder(clock.now);QVERIFY(idle.ok() && !idle.value);QCOMPARE(repo.claimDueReminders(clock.now.toString(Qt::ISODateWithMs)).value.size(),0);
     }
     void deliveryClaimsAreDurableAndNoDuplicates()
     {

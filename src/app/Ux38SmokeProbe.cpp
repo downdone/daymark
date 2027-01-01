@@ -18,6 +18,7 @@
 #include <QScreen>
 #include <QDateTime>
 #include <QCursor>
+#include <QGuiApplication>
 namespace daymark {
 Ux38SmokeProbe::Ux38SmokeProbe(TaskWorkspace& workspace,WidgetViewModel& controller,QQuickWindow* main,QQuickWindow* widget,QString screenshot)
     :m_workspace(workspace),m_controller(controller),m_main(main),m_widget(widget),m_screenshot(std::move(screenshot)){
@@ -274,7 +275,15 @@ QString Ux38SmokeProbe::advance() {
     if(m_stage==11){if(m_controller.mini())return fail("Return expansion");m_workspace.clearError();find(m_widget,"widgetTask-"+m_task)->setProperty("rowVersion",m_workspace.task(m_task).value("rowVersion"));}
     if(m_stage==12){m_completedRow=qobject_cast<QQuickItem*>(find(m_widget,"widgetTask-"+m_task));m_count=m_workspace.todayTasks()->rowCount();if(!capture(m_widget,"completion-before"))return fail("completion source capture");click("widgetComplete-"+m_task);}
     if(m_stage==13){m_widget->grabWindow();if(m_workspace.todayTasks()->rowCount()>=m_count || (m_completedRow && !m_completedRow->property("removing").toBool()) || !capture(m_widget,"completion-feedback"))return fail(QStringLiteral("successful completion and feedback: count=%1/%2 row=%3 completing=%4 removing=%5 index=%6 error=%7").arg(m_workspace.todayTasks()->rowCount()).arg(m_count).arg(bool(m_completedRow)).arg(m_completedRow?m_completedRow->property("completing").toBool():false).arg(m_completedRow?m_completedRow->property("removing").toBool():false).arg(m_workspace.widgetTaskIndex(m_task)).arg(m_workspace.errorText()));}
-    if(m_stage==14){if(m_wait.elapsed()<250)return {};if(m_completedRow)return fail("completion releases visual row");m_workspace.setPreference("reduceMotion",true);}
+    if(m_stage==14){
+        // The removal animation advances on frames, not on wall-clock ticks.
+        if(m_completedRow){
+            if(m_wait.elapsed()>=1000)return fail("completion releases visual row");
+            m_widget->update();
+            return {};
+        }
+        m_workspace.setPreference("reduceMotion",true);
+    }
     if(m_stage>=15 && m_stage<=25){m_workspace.createTask(QStringLiteral("今日行动 %1：桌面任务验收").arg(m_stage-14));}
     if(m_stage==26){if(!list->property("interactive").toBool() || !capture(m_widget,"scrollable"))return fail("one overflowing scroll region");m_workspace.setTextScale(2);m_workspace.setThemeMode(2);m_widget->resize(340,440);}
     if(m_stage==27){if(!layout() || !capture(m_widget,"dark-200"))return fail("floating large text");m_controller.setMini(true);}
@@ -615,6 +624,8 @@ QString Ux38SmokeProbe::advance() {
         QMetaObject::invokeMethod(window,"close");return "DONE";
     }
     if(m_stage==116){
+        // The compact-only slice must use the same panel width as stage 0.
+        m_workspace.setWidgetShowShortcuts(false);m_controller.configureBookmarks(0,0,0);
         m_workspace.setTextScale(1);m_workspace.setThemeMode(1);m_workspace.setPreference("followSystemAccessibility",false);m_workspace.setPreference("reduceMotion",true);
         m_controller.clearError();m_controller.setVisible(true);m_controller.setMini(false);m_widget->resize(340,360);m_controller.setMini(true);m_controller.setFormEnabled(2,true);
         QMetaObject::invokeMethod(m_main,"openTool",Q_ARG(QVariant,QVariant("settings")));find(m_main,"settingsDialog")->setProperty("categoryIndex",1);
@@ -641,10 +652,24 @@ QString Ux38SmokeProbe::advance() {
             if(m_wait.elapsed()<1500)return {};
             return fail("mini ball setting wired");
         }
-        QMetaObject::invokeMethod(find(m_main,"settingsDialog"),"close");QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(m_widget,&leave);
+        QMetaObject::invokeMethod(find(m_main,"settingsDialog"),"close");leaveWidget();
     }
     if(m_stage==118){
-        if(!m_controller.miniCollapsed()){if(m_wait.elapsed()<1400)return {};return fail("idle mini becomes ball");}
+        if(!m_controller.miniCollapsed()){
+            if(QGuiApplication::platformName()=="offscreen" && m_wait.elapsed()<300){
+                const auto bounds=m_widget->screen()->availableGeometry();
+                // Closing settings may synthesize another hover on small virtual screens.
+                const auto mini=m_controller.miniRect().translated(m_widget->position());
+                const QPoint outside=mini.contains(bounds.topLeft())?bounds.bottomRight():bounds.topLeft();
+                if(!mini.contains(outside) && mini.contains(QCursor::pos())){
+                    QCursor::setPos(outside);
+                    leaveWidget();
+                }
+            }
+            if(m_wait.elapsed()<1400)return {};
+            qInfo()<<"Mini idle cursor"<<QCursor::pos()<<m_widget->geometry()<<m_controller.miniRect();
+            return fail("idle mini becomes ball");
+        }
         if(!layout() || m_controller.ballRect().size()!=QSize(36,36) || !capture(m_widget,"mini-ball-light"))return fail("compact ball geometry");
         hover(m_widget,"widgetMiniBall");
     }
@@ -656,7 +681,7 @@ QString Ux38SmokeProbe::advance() {
     if(m_stage==120){
         QMetaObject::invokeMethod(m_widget,"heightChanged",Q_ARG(int,m_widget->height()));
         if(!find(m_widget,"widgetMenu")->property("visible").toBool())return fail("mini menu opens");
-        QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(m_widget,&leave);
+        leaveWidget();
     }
     if(m_stage==121){
         if(m_wait.elapsed()<600)return {};
@@ -665,7 +690,7 @@ QString Ux38SmokeProbe::advance() {
         m_workspace.setTextScale(2);m_workspace.setThemeMode(2);
     }
     if(m_stage==122){
-        QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(m_widget,&leave);
+        leaveWidget();
         if(!m_controller.miniCollapsed()){if(m_wait.elapsed()<1400)return {};return fail("large text ball collapses");}
         if(!layout() || !capture(m_widget,"mini-ball-dark-200"))return fail("large text ball geometry");
         hover(m_widget,"widgetMiniBall");
@@ -697,7 +722,7 @@ QString Ux38SmokeProbe::advance() {
     }
     if(m_stage==127){
         if(m_controller.miniAutoCollapse() || m_controller.miniCollapsed() || (m_controller.mini()?m_controller.miniRect().width():m_controller.panelRect().width())!=340)return fail("disable ball restores persistent bar");
-        m_controller.setMiniAutoCollapse(true);QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(m_widget,&leave);
+        m_controller.setMiniAutoCollapse(true);leaveWidget();
     }
     if(m_stage==128){
         if(!m_controller.miniCollapsed()){if(m_wait.elapsed()<1400)return {};return fail("ball ready for keyboard focus");}
@@ -706,7 +731,7 @@ QString Ux38SmokeProbe::advance() {
     if(m_stage==129){qobject_cast<QQuickItem*>(find(m_widget,"widgetMiniBall"))->forceActiveFocus(Qt::TabFocusReason);}
     if(m_stage==130){
         if(!m_controller.miniCollapsed() || !find(m_widget,"widgetMiniBall")->property("activeFocus").toBool())return fail("Tab focuses ball without changing selected shape");
-        QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(m_widget,&leave);
+        leaveWidget();
     }
     if(m_stage==131){
         if(m_wait.elapsed()<700)return {};
@@ -722,7 +747,7 @@ QString Ux38SmokeProbe::advance() {
         m_workspace.setThemeMode(1);m_widgetModeGeometry=m_widget->geometry();
         m_workspace.setPreference("reduceMotion",false);m_widget->setProperty("miniKeyboardInteraction",false);
         m_controller.setMiniAutoCollapse(true);m_controller.setMini(true);
-        QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(m_widget,&leave);
+        leaveWidget();
     }
     if(m_stage==134){
         if(!m_controller.miniCollapsed()){if(m_wait.elapsed()<1500)return {};return fail("animated mini idle collapse");}
@@ -936,7 +961,9 @@ QString Ux38SmokeProbe::advance() {
         m_panelSampled=false;m_panelValid=false;
         m_panelSampleConnection=QObject::connect(m_widget,&QQuickWindow::afterAnimating,m_widget,[this]{
             const double progress=m_widget->property("panelReveal").toDouble();
-            if(progress>0.6 || progress<0.15 || !m_controller.targetBall())return;
+            // OutCubic can skip a narrow sampling interval on scaled software
+            // surfaces. Require a real intermediate frame and verify its pixels below.
+            if(progress>=0.75 || progress<=0.01 || !m_controller.targetBall())return;
             QObject::disconnect(m_panelSampleConnection);
             auto* surface=qobject_cast<QQuickItem*>(find(m_widget,"widgetBackground"));auto* content=qobject_cast<QQuickItem*>(find(m_widget,"widgetPanelContent"));
             const double ball=m_widget->property("ballDiameter").toDouble();
@@ -1217,7 +1244,12 @@ QString Ux38SmokeProbe::advanceCategories()
         m_workspace.setTextScale(1);m_workspace.setThemeMode(1);m_workspace.setWidgetCategoryToday(false);m_workspace.setWidgetShowShortcuts(true);m_workspace.setWidgetContext("today");
         for(int form=0;form<3;++form)m_controller.setFormEnabled(form,true);
         m_controller.setVisible(true);m_controller.selectForm(0);m_controller.setLayer(1);m_controller.setBackgroundOpacity(0.6);
-        m_widget->resize(420,520);m_widget->show();m_widget->requestActivate();m_main->hide();input->setProperty("text","");m_widget->setProperty("addingTask",false);
+        m_widget->resize(420,520);
+        // Start the standard bookmark case away from the left screen edge.
+        // The preceding large-panel case can leave no space for the overhang.
+        const auto screenBounds=m_widget->screen()->availableGeometry();
+        m_widget->setPosition(screenBounds.left()+qMin(100,qMax(0,screenBounds.width()-420)),screenBounds.top());
+        m_widget->show();m_widget->requestActivate();m_main->hide();input->setProperty("text","");m_widget->setProperty("addingTask",false);
         m_workspace.setView("all");m_workspace.setSearch("ux77-main-filter-no-match");
         if(!m_workspace.saveCatalog({{"kind","project"},{"title",QStringLiteral("产品工作")},{"colorKey","purple"}}))return fail("root category fixture");
     }
@@ -1328,9 +1360,42 @@ QString Ux38SmokeProbe::advanceCategories()
         m_categoryOther=category(QStringLiteral("生活安排")).value("key").toString();
         const auto favorites=m_workspace.widgetShortcuts();for(const auto& value:favorites)m_workspace.setWidgetShortcut(value.toMap().value("key").toString(),false);
         m_workspace.setWidgetShortcut(m_categoryRoot,true);
+        m_controller.setMini(true);
         if(m_categoryOther.isEmpty() || !m_workspace.setWidgetContext(m_categoryChild) || !m_workspace.createWidgetTask(QStringLiteral("后续方案"),m_categoryChild,false,m_workspace.widgetProfileToken()))return fail("unscheduled category task");
     }
-    if(m_stage==264){if(m_workspace.widgetTasks()->rowCount()!=1)return fail("unscheduled task projection");m_categoryCreated=m_workspace.widgetTasks()->taskIdAt(0);if(!m_workspace.createWidgetTask(QStringLiteral("当天交付"),m_categoryChild,true,m_workspace.widgetProfileToken()))return fail("today category task");}
+    if(m_stage==264){
+        if(m_workspace.widgetTasks()->rowCount()!=1)return fail("unscheduled task projection");
+        m_categoryCreated=m_workspace.widgetTasks()->taskIdAt(0);
+        if(m_controller.mini()){
+            auto* mini=find(m_widget,"widgetMiniTitle");
+            if(!mini || mini->property("text").toString()!=QStringLiteral("后续方案"))return fail("mini category title");
+            // Qt can defer the first row until the list becomes visible.
+            expandWithKey(Qt::Key_Return);
+            if(m_controller.mini())return fail("mini keyboard expansion");
+            m_wait.restart();
+            return {};
+        }
+        auto* row=find(m_widget,"widgetTask-"+m_categoryCreated);
+        auto* label=row?qobject_cast<QQuickItem*>(find(row,"widgetTaskTitle")):nullptr;
+        if(!label || !label->isVisible() || label->width()<1 || label->height()<1 ||
+           label->property("text").toString()!=m_workspace.firstWidgetTitle() ||
+           label->property("contentWidth").toReal()<=0 || row->property("isDone").toBool() ||
+           row->property("important").toBool() || row->property("pinned").toBool()){
+            if(m_wait.elapsed()<1000)return {};
+            return fail("expanded category row must match mini title and task state");
+        }
+        if(!m_categoryTitleDisturbed){
+            // First prove lazy expansion. Then exercise recovery on a known
+            // live row without relying on offscreen delegate creation.
+            m_categoryTitleDisturbed=true;
+            m_controller.setMini(true);
+            if(!m_controller.mini() || !label->setProperty("text",QString()) ||
+               !label->property("text").toString().isEmpty())return fail("stale title fixture");
+            m_wait.restart();
+            return {};
+        }
+        if(!capture(m_widget,"expanded-category-task"))return fail("expanded category screenshot");
+        if(!m_workspace.createWidgetTask(QStringLiteral("当天交付"),m_categoryChild,true,m_workspace.widgetProfileToken()))return fail("today category task");}
     if(m_stage==265){if(!m_workspace.setWidgetContext("today"))return fail("Today entry fixture");m_widget->grabWindow();m_categoryHost=m_widget->geometry();click(m_controller.panelSidebarWidth()>0?"widgetRailCategories":"widgetCategoryButton");}
     if(m_stage==266){
         auto* page=qobject_cast<QQuickItem*>(find(m_widget,"widgetCategoryPage"));

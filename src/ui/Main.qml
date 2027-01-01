@@ -268,7 +268,15 @@ ApplicationWindow {
 
     readonly property var viewCodes: ["today", "scheduled", "all", "important", "completed"]
     readonly property var viewNames: [qsTr("今天"), qsTr("计划"), qsTr("全部"), qsTr("特别关注"), qsTr("完成")]
-    TaskEditorSession {id: editorSession}
+    TaskEditorSession {
+        id: editorSession
+        taskWorkspace: mainWindow.taskWorkspace
+        draftState: mainDraftState
+        conflictDialog: mainConflictDialog
+        timeFields: temporal
+        timing: timingFields
+        onApplySnapshot: function(item){ mainWindow.applyEditorSnapshot(item) }
+    }
     property alias editId: editorSession.taskId
     property string editorRootId: ""
     property string editorRootTitle: ""
@@ -277,14 +285,14 @@ ApplicationWindow {
     readonly property bool editorHasChildren: !!editId && taskWorkspace.subtaskChoices(editId).length>0
     property int editorTab: 0
     property alias editVersion: editorSession.version
-    property string editProfile: ""
-    property string editConflict: ""
-    property bool editCanReload: false
-    property string editStatus: "OPEN"
-    property string draftReminderZone: "UTC"
+    property alias editProfile: editorSession.editProfile
+    property alias editConflict: editorSession.editConflict
+    property alias editCanReload: editorSession.editCanReload
+    property alias editStatus: editorSession.editStatus
+    property alias draftReminderZone: editorSession.draftReminderZone
     property alias draftDirty: editorSession.dirty
-    property bool draftTodayFocus: false
-    property bool draftDatesDirty: false
+    property alias draftTodayFocus: editorSession.draftTodayFocus
+    property alias draftDatesDirty: editorSession.draftDatesDirty
     property bool arrangementDirtyBefore: false
     property bool arrangementFocusBefore: false
     property bool arrangementEveningBefore: false
@@ -296,12 +304,12 @@ ApplicationWindow {
     readonly property var reminder: temporal.reminderField
     readonly property var timingFields: temporal.timingFields
     readonly property bool dateTimeExpanded: temporal.opened
-    property string originalStartOn: ""
-    property string originalEndOn: ""
-    property bool timeDatesDiffer: false
-    property string draftPlanningState: "ACTIVE"
+    property alias originalStartOn: editorSession.originalStartOn
+    property alias originalEndOn: editorSession.originalEndOn
+    property alias timeDatesDiffer: editorSession.timeDatesDiffer
+    property alias draftPlanningState: editorSession.draftPlanningState
     property var pendingNavigationMove: ({})
-    property bool draftEvening: false
+    property alias draftEvening: editorSession.draftEvening
     property alias editorSaveError: editorSession.saveError
     property alias editorSaving: editorSession.saving
     property Item quickFocusTarget: null
@@ -322,7 +330,7 @@ ApplicationWindow {
     property Item catalogContextAnchor: null
     property bool catalogDragActive: false
     property Item draggedCatalogRow: null
-    property bool fillingDraft: false
+    property alias fillingDraft: editorSession.fillingDraft
     property alias pendingAction: editorSession.pendingAction
     property bool shuttingDown: false
     property bool forceQuit: false
@@ -337,45 +345,11 @@ ApplicationWindow {
     readonly property bool hasSubtaskDrafts:newSubtask.text.trim().length>0 ||
         Object.keys(pendingSubtaskTitles).some(id=>pendingSubtaskTitles[id].trim().length>0)
     property string addedTaskId: ""
-    property var baseEditorTask:({})
-    property var baseEditorDraft:({})
+    property alias baseEditorTask: editorSession.baseEditorTask
+    property alias baseEditorDraft: editorSession.baseEditorDraft
     TaskDraftState {id:mainDraftState;titleField:editTitle;notesField:editNotes;timeFields:temporal;details:extraFields}
     TaskConflictDialog {id:mainConflictDialog;objectName:"mainTaskConflict";parent:Overlay.overlay;draftState:mainDraftState}
-    function editorMeta() {
-        return {planning:draftPlanningState,today:draftTodayFocus,evening:draftEvening,
-            storedStart:originalStartOn,storedEnd:originalEndOn,zone:draftReminderZone}
-    }
-    function restoreEditorDraft(value,latest) {
-        fillingDraft=true
-        mainDraftState.apply(value,latest)
-        const meta=value.arrangement.meta
-        draftPlanningState=meta.planning;draftTodayFocus=meta.today;draftEvening=meta.evening
-        originalStartOn=meta.storedStart;originalEndOn=meta.storedEnd;draftReminderZone=meta.zone
-        draftDatesDirty=value.arrangement.datesEdited || timingFields.timeDirty
-        fillingDraft=false;draftDirty=true
-    }
-    function resolveEditorConflict() {
-        if(!editCanReload || taskWorkspace.busy || editProfile!==taskWorkspace.profileGeneration)return
-        if(temporal.opened){temporal.finish(true);if(temporal.opened)return}
-        const latest=taskWorkspace.task(editId)
-        if(!latest.taskId)return
-        const profile=editProfile,base=baseEditorDraft,oldTask=baseEditorTask
-        const mine=mainDraftState.capture(editorMeta())
-        applyEditorSnapshot(latest)
-        const remote=mainDraftState.capture(editorMeta())
-        restoreEditorDraft(mine,latest)
-        baseEditorTask=oldTask;baseEditorDraft=base;editVersion=oldTask.rowVersion
-        editConflict=qsTr("任务在另一处有修改，请合并后保存。");editCanReload=true
-        mainConflictDialog.begin(base,mine,remote,function(merged){
-            const current=taskWorkspace.task(latest.taskId)
-            if(profile!==taskWorkspace.profileGeneration || current.rowVersion!==latest.rowVersion){
-                editConflict=qsTr("合并期间任务又有更新，请重新比较。")
-                return
-            }
-            applyEditorSnapshot(latest)
-            restoreEditorDraft(merged,latest)
-        })
-    }
+    function resolveEditorConflict(){editorSession.resolveEditorConflict()}
     Timer {id:addedTaskNoticeTimer;interval:7000;onTriggered:mainWindow.addedTaskId=""}
     Connections {
         target:mainWindow.taskWorkspace
@@ -674,7 +648,7 @@ ApplicationWindow {
         draftDirty = false
         editorSaveError=false
         baseEditorTask=item
-        baseEditorDraft=mainDraftState.capture(editorMeta())
+        baseEditorDraft=mainDraftState.capture(editorSession.editorMeta())
         if(editorTab===1)subtasks.refresh()
     }
     function reloadEditorSnapshot() {

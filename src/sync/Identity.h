@@ -101,10 +101,15 @@ class Identity final {
             const auto kind = v.value("kind").toString();
             if (kind != "category_siblings") {
                 v.insert("subject_id", mapId(v.value("subject_id"), ids));
-                auto members = v.value("ordered_ids").toArray();
-                for (int i = 0; i < members.size(); ++i)
-                    members[i] = mapId(members[i], ids);
-                v.insert("ordered_ids", members);
+                // Reading a JSON element and writing back into the same shared
+                // array can detach its entire backing store for every member.
+                const auto members = v.value("ordered_ids").toArray();
+                if (!ids.isEmpty()) {
+                    QJsonArray mapped;
+                    for (const auto &member : members)
+                        mapped.append(mapId(member, ids));
+                    v.insert("ordered_ids", mapped);
+                }
                 const auto scope = orderingId(kind, v.value("subject_id").toString());
                 v.insert("id", scope);
                 e.insert("id", scope);

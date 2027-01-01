@@ -1,4 +1,6 @@
 #pragma once
+#include "ports/AccountPort.h"
+#include "TaskHistoryModel.h"
 #include "domain/Task.h"
 #include "domain/CalendarEvent.h"
 #include <QAbstractListModel>
@@ -64,7 +66,8 @@ private:
 };
 
 class TaskWorker;
-class TaskWorkspace : public QObject {
+struct WorkspaceSnapshot;
+class TaskWorkspace : public AccountPort {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("Owned by AppRuntime")
@@ -92,15 +95,15 @@ class TaskWorkspace : public QObject {
     Q_PROPERTY(QString firstWidgetTitle READ firstWidgetTitle NOTIFY widgetBrowseChanged)
     Q_PROPERTY(daymark::TaskListModel* deadlineTasks READ deadlineTasks CONSTANT)
     Q_PROPERTY(int dragDistance READ dragDistance CONSTANT)
-    Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
-    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool backgroundBusy READ backgroundBusy NOTIFY stateChanged)
     Q_PROPERTY(bool interactionActive READ interactionActive WRITE setInteractionActive NOTIFY interactionActiveChanged)
-    Q_PROPERTY(QString view READ view NOTIFY stateChanged)
-    Q_PROPERTY(QString scope READ scope NOTIFY stateChanged)
+    Q_PROPERTY(QString view READ view NOTIFY navigationChanged)
+    Q_PROPERTY(QString scope READ scope NOTIFY navigationChanged)
     Q_PROPERTY(bool calendarMode READ calendarMode NOTIFY stateChanged)
     Q_PROPERTY(QString calendarScale READ calendarScale NOTIFY stateChanged)
-    Q_PROPERTY(QString calendarDate READ calendarDate NOTIFY stateChanged)
+    Q_PROPERTY(QString calendarDate READ calendarDate NOTIFY calendarDateChanged)
     Q_PROPERTY(bool smartView READ smartView NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap viewCounts READ viewCounts NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
@@ -136,7 +139,7 @@ class TaskWorkspace : public QObject {
     Q_PROPERTY(int historyDays READ historyDays WRITE setHistoryDays NOTIFY stateChanged)
     Q_PROPERTY(bool calendarCompleted READ calendarCompleted WRITE setCalendarCompleted NOTIFY stateChanged)
     Q_PROPERTY(QVariantList unscheduledTasks READ unscheduledTasks NOTIFY stateChanged)
-    Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY preferencesChanged)
     Q_PROPERTY(QVariantMap systemAccessibility READ systemAccessibility NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap backupInfo READ backupInfo NOTIFY stateChanged)
     Q_PROPERTY(QString databasePath READ databasePath NOTIFY stateChanged)
@@ -151,6 +154,8 @@ public:
     QString databasePath() const {return m_path;}
     QVariantMap syncState() const {return m_syncState;}
     QVariantMap telemetryState() const {return m_telemetryState;}
+    bool telemetryEnabled() const override {return m_preferences.value(QStringLiteral("telemetryEnabled")).toBool();}
+    void disableTelemetry() override {setPreference(QStringLiteral("telemetryEnabled"),false);}
     void setTelemetryState(const QVariantMap& state){if(m_telemetryState==state)return;m_telemetryState=state;emit telemetryStateChanged();}
     void telemetryExecute(const QString& binding,const QString& operation,const QJsonObject& input,std::function<void(Result<QJsonObject>)> completed);
     Q_INVOKABLE void setTelemetryEnabled(bool enabled){if(enabled&&!m_syncState.value("authenticated").toBool())return;const bool saved=setPreference(QStringLiteral("telemetryEnabled"),enabled);if(!enabled || saved)emit syncActionRequested(QStringLiteral("telemetry"),{{"enabled",enabled},{"saved",saved}});}
@@ -327,9 +332,9 @@ public:
     Q_INVOKABLE void setView(const QString& view);
     Q_INVOKABLE void setSearch(const QString& search);
     Q_INVOKABLE QVariantMap task(const QString& id) const;
-    QVariantList taskEditHistory() const {return m_taskEditHistory;}
-    QVariantList taskCycleHistory() const {return m_taskCycleHistory;}
-    bool historyLoading() const {return m_historyLoading;}
+    QVariantList taskEditHistory() const {return m_history.editRows();}
+    QVariantList taskCycleHistory() const {return m_history.cycleRows();}
+    bool historyLoading() const {return m_history.loading();}
     Q_INVOKABLE void requestTaskEditHistory(const QString& id);
     Q_INVOKABLE void loadMoreCycleHistory();
     Q_INVOKABLE bool changeCycleOccurrence(const QString& id,qint64 taskVersion,const QString& cycleVersion,const QString& key,const QString& action);
@@ -396,16 +401,18 @@ signals:
     void syncStateChanged();
     void telemetryStateChanged();
     void syncApplyPausedChanged();
-    void syncActionRequested(const QString& action,const QVariantMap& values);
     void stateChanged();
     void interactionActiveChanged();
     void categoryRelocated(const QString& id);
     void catalogSaved(const QString& id,const QString& kind);
-    void operationFinished(const QString& operation,bool success);
     void calendarTaskCreated(const QString& id);
     void taskCreationCommitted(const QString& id,const QString& operation);
     void subtaskCreated(const QString& id);
+    void operationFinished(const QString& operation,bool success);
     void historyChanged();
+    void busyChanged();
+    void preferencesChanged();
+    void calendarDateChanged();
     void reminderReady(const QString& title,const QString& message);
     void reminderAlertsChanged();
     void reminderInboxOpening();
@@ -414,15 +421,15 @@ private:
     QVariantMap m_syncState{{"phase",QStringLiteral("GUEST")},{"status",QStringLiteral("仅存储在此设备")},{"authenticated",false},{"busy",false}};
     QVariantMap m_telemetryState{{"enabled",false},{"collecting",false},{"busy",false},{"status",QStringLiteral("登录后可选择参与，当前不采集。")}};
     bool m_syncApplyPaused=false;
-    QVariantList m_taskEditHistory,m_taskCycleHistory;
+    void loadHistoryPage(TaskHistoryModel::Request request,bool includeEdits);
+    TaskHistoryModel m_history;
     QVariantList m_lastBatchDeleted;
     QVariantMap timelineInZone(const QString& anchor,bool week,bool scoped,const QTimeZone& zone,const QString& omittedTask) const;
-    QString m_historyTaskId;
-    bool m_historyLoading=false;
     bool appendDetailsPatch(const QString& id,const QVariantMap& details,TaskPatch& patch);
     bool prepareTaskPatch(const QString& id,const QString& title,const QString& notes,const QString& planning,const QString& start,const QString& deadline,bool focus,const QVariantMap& details,TaskPatch& patch);
     bool begin(bool clearFeedback=true);
     QVariantMap eventMap(const CalendarEvent& event) const;
+    void installSnapshot(const WorkspaceSnapshot& snapshot);
     void refresh(bool snapshotChanged=true);
     void publishCommittedSnapshot(const QString& source);
     void invalidateProjectionProfile();

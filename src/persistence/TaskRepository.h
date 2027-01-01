@@ -22,6 +22,7 @@ public:
     static QJsonObject seedFor(const Task& task);
     static Result<Task> fromSeed(const RecurrenceRule& rule,const QDate& date);
     Result<void> atomically(const std::function<Result<void>()>& command);
+    Result<bool> mayHaveDueReminder(const QDateTime& now) const;
     Result<QList<Task>> claimDueReminders(const QString& now);
     Result<void> reorder(const QList<Task>& tasks,bool today,const QString& now,const OrderChange& change={});
     Result<bool> hasOpenCompletionSibling(const Task& task) const;

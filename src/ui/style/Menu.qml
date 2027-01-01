@@ -37,7 +37,12 @@ T.Menu {
         const edge=pointAnchor ? source.mapToGlobal(sourcePoint.x,sourcePoint.y) : source.mapToGlobal(source.width,source.height)
         if(pointAnchor){const left=screen ? Math.max(screen.virtualX+6,Math.min(edge.x,screen.virtualX+screen.width-width-6)) : edge.x;return source.mapFromGlobal(left,edge.y)}
         const left=screen ? Math.max(screen.virtualX+6,Math.min(edge.x-width,screen.virtualX+screen.width-width-6)) : edge.x-width
-        return source.mapFromGlobal(left,edge.y+4)
+        // A size change can reposition the popup after Qt initially constrained it.
+        // Keep independent menus on the anchor screen during that second pass.
+        const top=screen && popupType===T.Popup.Window
+            ? Math.max(screen.virtualY,Math.min(edge.y+4,screen.virtualY+screen.height-height))
+            : edge.y+4
+        return source.mapFromGlobal(left,top)
     }
     function popupAt(source) {
         pointAnchor=false

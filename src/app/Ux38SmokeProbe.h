@@ -39,6 +39,7 @@ private:
     double m_settingsScroll=0;
     bool m_settingsHomeSent=false,m_miniSettingClicked=false;
     bool m_brandSettingsRequested=false;
+    bool m_categoryTitleDisturbed=false;
     QRect m_widgetModeGeometry;
     QRect m_miniMotionGeometry;
     int m_miniMotionCycle=0;

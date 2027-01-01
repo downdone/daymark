@@ -418,11 +418,95 @@ private slots:
         bool switched=false;w.switchSyncDatabase(dir.filePath("other.sqlite"),[&](Result<void> result){switched=result.ok();});QVERIFY(daymark::test::awaitIdle(w));QVERIFY(switched);
         QVERIFY(!w.createActivityTasks(candidates,"inbox",profile));QCOMPARE(w.tasks()->rowCount(),0);
     }
+    void profileSwitchCancelsPendingHistoryAndRecoversAfterFailure(){
+        QTemporaryDir dir;
+        TaskWorkspace w;
+        w.start(dir.filePath("first.sqlite"));
+        QVERIFY(daymark::test::awaitIdle(w));
+        QVERIFY(w.createTodayTask(QStringLiteral("source")));
+        QVERIFY(daymark::test::awaitIdle(w));
+        const auto id=w.todayTasks()->taskIdAt(0);
+        w.setSyncApplyPaused(true);
+        QString cancelled;
+        w.syncExecute(QStringLiteral("batch"),{},[&](Result<QJsonObject> result){cancelled=result.error.key;});
+        w.requestTaskEditHistory(id);
+        QVERIFY(w.historyLoading());
+        bool failed=false;
+        w.switchSyncDatabase(dir.path(),[&](Result<void> result){failed=!result.ok();});
+        QVERIFY(!w.historyLoading());
+        QVERIFY(daymark::test::awaitIdle(w));
+        QVERIFY(failed);
+        w.setSyncApplyPaused(false);
+        QTRY_COMPARE(cancelled,QStringLiteral("syncStaleCallback"));
+        QCOMPARE(w.todayTasks()->taskIdAt(0),id);
+        bool switched=false;
+        w.switchSyncDatabase(dir.filePath("second.sqlite"),[&](Result<void> result){switched=result.ok();});
+        QVERIFY(daymark::test::awaitIdle(w));
+        QVERIFY(switched);
+        QVERIFY(w.taskEditHistory().isEmpty());
+        QVERIFY(w.taskCycleHistory().isEmpty());
+        QCOMPARE(w.todayTasks()->rowCount(),0);
+    }
+    void accountOutboxFailureRollsBackTask(){
+        QTemporaryDir directory;
+        const auto path=directory.filePath("rollback.sqlite");
+        SqliteDatabase database;
+        QVERIFY(database.open(path).ok());
+        QSqlQuery query(database.connection());
+        QVERIFY(query.exec("INSERT INTO sync_profiles(profile_id,mode,server_origin,server_instance_id,user_id,dataset_id,data_epoch,generation,auth_state,installation_id,login_label,phase,initial_payload_json) "
+                           "VALUES('p','ACCOUNT','https://example.invalid','s','u','d',1,1,'AUTHENTICATED','i','test','BOOTSTRAP','{}')"));
+        QVERIFY(query.exec("CREATE TRIGGER deny_queue BEFORE INSERT ON sync_outbox BEGIN SELECT RAISE(ABORT,'reject'); END"));
+        TaskWorkspace w;
+        w.start(path);
+        QVERIFY(daymark::test::awaitIdle(w));
+        QSignalSpy commits(&w,&AccountPort::localMutationCommitted);
+        QSignalSpy operations(&w,&TaskWorkspace::operationFinished);
+        QVERIFY(w.createTodayTask("rolled back"));
+        QVERIFY(daymark::test::awaitIdle(w));
+        QVERIFY(!operations.isEmpty() && !operations.last()[1].toBool());
+        QCOMPARE(commits.count(),0);
+        QVERIFY(query.exec("SELECT count(*) FROM tasks") && query.next());
+        QCOMPARE(query.value(0).toInt(),0);
+        query.finish();
+        QVERIFY(query.exec("DROP TRIGGER deny_queue"));
+        QVERIFY(w.createTodayTask("committed"));
+        QVERIFY(daymark::test::awaitIdle(w));
+        QCOMPARE(commits.count(),1);
+        QVERIFY(query.exec("SELECT count(*) FROM sync_outbox") && query.next());
+        QCOMPARE(query.value(0).toInt(),1);
+    }
+    void historyFencesSameSelectionAndFailedPages(){
+        TaskHistoryModel model;
+        const auto old=model.select("task");
+        const auto fresh=model.select("task");
+        QVERIFY(!model.finish(old,{},{}));
+        QVERIFY(model.loading());
+        QVERIFY(model.finish(fresh,{{1},{}},{{2},{}}));
+        const auto page=model.next();
+        QCOMPARE(page.offset,1);
+        QVERIFY(model.finish(page,{},Result<QVariantList>::failure(ErrorCode::PersistenceError,"read")));
+        QCOMPARE(model.cycleRows(),QVariantList{2});
+        const auto retry=model.next();
+        QCOMPARE(retry.offset,1);
+        model.reset();
+        QVERIFY(!model.finish(retry,{},{{3},{}}));
+        QVERIFY(!model.loading() && model.cycleRows().isEmpty());
+    }
     void unchangedMaintenanceDoesNotPublishBrowse(){
         QTemporaryDir dir;TaskWorkspace w;w.start(dir.filePath("quiet.sqlite"));QVERIFY(daymark::test::awaitIdle(w));
+        QSignalSpy mutations(&w,&AccountPort::localMutationCommitted);
+        QSignalSpy navigation(&w,&AccountPort::navigationChanged);
+        QSignalSpy preferences(&w,&TaskWorkspace::preferencesChanged);
+        QVERIFY(w.createTodayTask(QStringLiteral("maintenance regression")));
+        QVERIFY(daymark::test::awaitIdle(w));
+        QCOMPARE(w.todayTasks()->rowCount(),1);
         QSignalSpy browse(&w,&TaskWorkspace::widgetBrowseChanged),reset(w.widgetTasks(),&QAbstractItemModel::modelReset);
+        QCOMPARE(mutations.count(),1);
         for(int i=0;i<5;++i){w.maintain();QVERIFY(daymark::test::awaitIdle(w));}
         QCOMPARE(browse.count(),0);QCOMPARE(reset.count(),0);
+        QCOMPARE(mutations.count(),1);
+        QCOMPARE(navigation.count(),0);
+        QCOMPARE(preferences.count(),0);
         QSignalSpy finished(&w,&TaskWorkspace::operationFinished);
         for(int i=0;i<3;++i){finished.clear();w.refreshClock();QTRY_VERIFY(!finished.isEmpty());QVERIFY(daymark::test::awaitIdle(w));}
         QCOMPARE(browse.count(),0);QCOMPARE(reset.count(),0);
@@ -510,7 +594,10 @@ private slots:
         QVERIFY(QDir().mkdir(path+".reminders.ini"));
         TaskWorkspace w;w.start(path);QVERIFY(daymark::test::awaitIdle(w));QCOMPARE(w.pendingReminderCount(),1);
         QVERIFY(!w.acknowledgeReminder(w.reminderAlerts().first().toMap().value("key").toString(),10));QCOMPARE(w.pendingReminderCount(),1);QVERIFY(!w.errorText().isEmpty());
-        bool switched=false;w.switchSyncDatabase(dir.filePath("other.sqlite"),[&](Result<void> result){switched=result.ok();});QCOMPARE(w.pendingReminderCount(),0);QVERIFY(daymark::test::awaitIdle(w));QVERIFY(switched);QCOMPARE(w.pendingReminderCount(),0);
+        QVERIFY(!w.notifications().isEmpty());
+        bool switched=false;w.switchSyncDatabase(dir.filePath("other.sqlite"),[&](Result<void> result){switched=result.ok();});
+        QVERIFY(w.notifications().isEmpty());
+        QCOMPARE(w.pendingReminderCount(),0);QVERIFY(daymark::test::awaitIdle(w));QVERIFY(switched);QCOMPARE(w.pendingReminderCount(),0);
     }
     void accountSyncRealServer() {
         if(qEnvironmentVariableIsEmpty("DAYMARK_SYNC_E2E_URL"))QSKIP("Run the Go TestQtDesktopEndToEnd harness with DAYMARK_QT_SYNC_TEST_EXE pointing to this target");

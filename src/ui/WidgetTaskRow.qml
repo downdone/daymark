@@ -129,70 +129,94 @@ ItemDelegate {
     }
     Rectangle {x:0;y:dropZone.sourceTask && dropZone.sourceTask.index>row.index ? 0 : row.height-2;width:row.width;height:2;color:Theme.accent;visible:dropZone.containsDrag && dropZone.allowed}
     DS.ToolTip {contextualFeedback:true;delay:0;timeout:-1;visible:dropZone.containsDrag && !dropZone.allowed && !!dropZone.sourceTask;text:qsTr("只能在同父任务、同置顶组内排序；具体时段请在日历调整。")}
-    contentItem: RowLayout {
+    // Keep the delegate, drag target and ListView position stable. Only replace
+    // inconsistent visual content once the panel is visible and laid out.
+    function validatePresentation() {
+        if (!visible || removing || completing || dragging || index < 0 || width <= 0 ||
+            !workspace || !workspace.ready ||
+            workspace.widgetTasks.taskIdAt(index) !== taskId || !body.active) return
+        if (body.rendered && body.rendered.matchesTask()) return
+        const restoreFocus = body.activeFocus
+        body.active = false
+        body.active = true
+        if (restoreFocus) row.forceActiveFocus(Qt.OtherFocusReason)
+    }
+    contentItem: Loader {
         id: body
-        spacing: 4
-        IconToolButton {
-            id: completionAction
-            objectName: "widgetComplete-"+row.taskId
-            hintEnabled: false
-            Layout.alignment: Qt.AlignTop
-            Layout.preferredWidth: 32
-            Layout.preferredHeight: Math.max(32,Theme.iconSize+8)
-            enabled: row.workspace.ready && !row.workspace.busy && !row.completing
-            Accessible.name: (row.isDone?qsTr("恢复待办：%1"):qsTr("完成任务：%1")).arg(row.title)
-            onClicked: row.complete()
-            contentItem: Item {
-                implicitWidth: Theme.iconSize;implicitHeight: Theme.iconSize
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    y: row.summary.length>0 ? (titleLabel.height-height)/2-completionAction.topPadding : (parent.height-height)/2
-                    width: Theme.completionSize;height: width;radius: width/2
-                    color: row.removing || row.isDone ? Theme.accent : "transparent"
-                    border.color: row.removing || row.isDone ? Theme.accent : Theme.secondary
-                    AppIcon {anchors.centerIn: parent;width: Theme.iconSize*2/3;height: width;name: "check";ink: Theme.accentText;visible: row.removing || row.isDone}
+        readonly property var rendered: item
+        sourceComponent: RowLayout {
+            readonly property real separatorStart: textStack.x + titleRow.x + titleLabel.x
+            readonly property bool showHint: textHover.hovered && (titleLabel.truncated || summaryLabel.truncated)
+            function matchesTask() {
+                return titleLabel.visible && titleLabel.text === row.title &&
+                       (!row.title.length || (titleLabel.width > 0 && titleLabel.contentWidth > 0)) &&
+                       checkIcon.visible === row.isDone && parentIcon.visible === row.parentOutsideView &&
+                       flagIcon.visible === row.important && pinIcon.visible === row.pinned
+            }
+            spacing: 4
+            IconToolButton {
+                id: completionAction
+                objectName: "widgetComplete-"+row.taskId
+                hintEnabled: false
+                Layout.alignment: Qt.AlignTop
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: Math.max(32,Theme.iconSize+8)
+                enabled: row.workspace.ready && !row.workspace.busy && !row.completing
+                Accessible.name: (row.isDone?qsTr("恢复待办：%1"):qsTr("完成任务：%1")).arg(row.title)
+                onClicked: row.complete()
+                contentItem: Item {
+                    implicitWidth: Theme.iconSize;implicitHeight: Theme.iconSize
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: row.summary.length>0 ? (titleLabel.height-height)/2-completionAction.topPadding : (parent.height-height)/2
+                        width: Theme.completionSize;height: width;radius: width/2
+                        color: row.removing || row.isDone ? Theme.accent : "transparent"
+                        border.color: row.removing || row.isDone ? Theme.accent : Theme.secondary
+                        AppIcon {id: checkIcon;anchors.centerIn: parent;width: Theme.iconSize*2/3;height: width;name: "check";ink: Theme.accentText;visible: row.removing || row.isDone}
+                    }
                 }
             }
-        }
-        ColumnLayout {
-            id: textStack
-            Layout.fillWidth: true;Layout.minimumWidth: 0
-            spacing: 2
-            HoverHandler {id: textHover}
-            RowLayout {
-                id: titleRow
-                Layout.fillWidth: true
-                spacing: 4
-                AppIcon {
-                    visible: row.parentOutsideView
-                    name: "subtask"
-                    Layout.preferredWidth: Theme.iconSize;Layout.preferredHeight: Theme.iconSize
-                    Accessible.name: qsTr("子任务")
+            ColumnLayout {
+                id: textStack
+                Layout.fillWidth: true;Layout.minimumWidth: 0
+                spacing: 2
+                HoverHandler {id: textHover}
+                RowLayout {
+                    id: titleRow
+                    Layout.fillWidth: true
+                    spacing: 4
+                    AppIcon {
+                        id: parentIcon
+                        visible: row.parentOutsideView
+                        name: "subtask"
+                        Layout.preferredWidth: Theme.iconSize;Layout.preferredHeight: Theme.iconSize
+                        Accessible.name: qsTr("子任务")
+                    }
+                    Label {
+                        id: titleLabel
+                        objectName:"widgetTaskTitle"
+                        Layout.fillWidth: true;Layout.minimumWidth: 0
+                        text: row.title;textFormat: Text.PlainText;font.pixelSize: Theme.listTitleSize
+                        font.strikeout: row.removing || row.isDone;color: row.removing || row.isDone ? Theme.secondary : Theme.text
+                        wrapMode:row.wrapCompactTitle ? Text.Wrap : Text.NoWrap
+                        maximumLineCount:row.wrapCompactTitle ? 2 : 1
+                        elide: Text.ElideRight
+                    }
+                    AppIcon {id: flagIcon;visible: row.important;name: "flag";ink: Theme.catalogColor("orange");Layout.preferredWidth: Theme.iconSize;Layout.preferredHeight: Theme.iconSize;Accessible.name: qsTr("特别关注")}
+                    AppIcon {id: pinIcon;visible:row.pinned;name:"pin";ink:Theme.secondary;Layout.preferredWidth:Theme.iconSize;Layout.preferredHeight:Theme.iconSize;Accessible.name:qsTr("已置顶")}
                 }
                 Label {
-                    id: titleLabel
-                    objectName:"widgetTaskTitle"
+                    id: summaryLabel
+                    visible: row.summary.length>0
                     Layout.fillWidth: true;Layout.minimumWidth: 0
-                    text: row.title;textFormat: Text.PlainText;font.pixelSize: Theme.listTitleSize
-                    font.strikeout: row.removing || row.isDone;color: row.removing || row.isDone ? Theme.secondary : Theme.text
-                    wrapMode:row.wrapCompactTitle ? Text.Wrap : Text.NoWrap
-                    maximumLineCount:row.wrapCompactTitle ? 2 : 1
-                    elide: Text.ElideRight
+                    Layout.leftMargin: titleLabel.x
+                    text: (row.isOverdue ? qsTr("已逾期 · ") : "")+row.summary;textFormat: Text.PlainText;font.pixelSize: Theme.captionSize
+                    color: row.isOverdue ? Theme.danger : Theme.secondary;elide: Text.ElideRight
                 }
-                AppIcon {visible: row.important;name: "flag";ink: Theme.catalogColor("orange");Layout.preferredWidth: Theme.iconSize;Layout.preferredHeight: Theme.iconSize;Accessible.name: qsTr("特别关注")}
-                AppIcon {visible:row.pinned;name:"pin";ink:Theme.secondary;Layout.preferredWidth:Theme.iconSize;Layout.preferredHeight:Theme.iconSize;Accessible.name:qsTr("已置顶")}
-            }
-            Label {
-                id: summaryLabel
-                visible: row.summary.length>0
-                Layout.fillWidth: true;Layout.minimumWidth: 0
-                Layout.leftMargin: titleLabel.x
-                text: (row.isOverdue ? qsTr("已逾期 · ") : "")+row.summary;textFormat: Text.PlainText;font.pixelSize: Theme.captionSize
-                color: row.isOverdue ? Theme.danger : Theme.secondary;elide: Text.ElideRight
             }
         }
     }
-    ToolTip.visible: !Theme.hintsBlocked && textHover.hovered && !down && !completing && !dragging && (titleLabel.truncated || summaryLabel.truncated)
+    ToolTip.visible: !Theme.hintsBlocked && body.rendered && body.rendered.showHint && !down && !completing && !dragging
     ToolTip.delay: Theme.hintDelay
     ToolTip.timeout: Theme.hintTimeout
     ToolTip.text: title+(summary.length ? "\n"+summary : "")
@@ -202,7 +226,7 @@ ItemDelegate {
         border.width: row.visualFocus || row.highlighted || row.down ? 1 : 0
         border.color: Theme.accent
         Rectangle {
-            x: body.x + textStack.x + titleRow.x + titleLabel.x
+            x: body.x + (body.rendered ? body.rendered.separatorStart : 0)
             anchors.bottom: parent.bottom
             width: Math.max(0,parent.width-x-row.rightPadding)
             height: 1

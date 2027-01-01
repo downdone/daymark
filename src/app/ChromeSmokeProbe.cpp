@@ -414,7 +414,14 @@ QString ChromeSmokeProbe::advanceLayout(QQuickWindow *settings, QQuickWindow *ac
         workspace.setThemeMode(1);
         workspace.setView("inbox");
         window->resize(1120, 720);
+        // Closing the account window does not synchronously reactivate its owner.
+        window->requestActivate();
     } else if (phase == 135) {
+        if (!window->isActive()) return {};
+        auto *input = qobject_cast<QQuickItem *>(find(window, "newTaskTitle"));
+        if (!input || !input->isVisible()) return fail("quick entry missing before notice");
+        input->forceActiveFocus();
+        if (!input->hasActiveFocus()) return fail("quick entry not focused before notice");
         auto *engine = qmlEngine(window);
         if (!engine) return fail("QML engine missing");
         QQmlComponent component(engine);
@@ -426,17 +433,16 @@ QString ChromeSmokeProbe::advanceLayout(QQuickWindow *settings, QQuickWindow *ac
         if (!updateStub) return fail(component.errorString());
         updateStub->setParent(window);
         window->setProperty("updateController", QVariant::fromValue(updateStub.data()));
-        auto *input = qobject_cast<QQuickItem *>(find(window, "newTaskTitle"));
-        input->forceActiveFocus();
         QMetaObject::invokeMethod(updateStub, "updateReady");
     } else if (phase == 136) {
         auto *notice = qobject_cast<QQuickItem *>(find(window, "updateReadyNotice"));
         auto *surface = find(window, "updateReadySurface");
         auto *body = find(window, "updateReadyMessage");
         auto *input = qobject_cast<QQuickItem *>(find(window, "newTaskTitle"));
-        if (!notice || !surface || !body || !input->hasActiveFocus() ||
-            surface->property("color") == window->color() || !body->property("text").toString().contains("9.9.9"))
-            return fail("notice lacks distinct surface/version or stole input focus");
+        if (!notice || !surface || !body) return fail("notice content missing");
+        if (!input || !input->hasActiveFocus()) return fail("notice lost quick entry focus");
+        if (surface->property("color") == window->color()) return fail("notice lacks distinct surface");
+        if (!body->property("text").toString().contains("9.9.9")) return fail("notice lacks version");
         if (find(window,"sidebarUpdateStatus") || find(window,"sidebarCollapsedUpdate"))
             return fail("updates must be owned by Settings, not the main sidebar");
         const QRectF bounds(notice->mapToScene({0,0}), notice->size());

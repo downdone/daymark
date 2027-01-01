@@ -14,6 +14,7 @@
 #include "platform/common/ApplicationMenus.h"
 
 namespace daymark {
+struct RuntimeProbes;
 class StartupUpdateGate;
 class UpdateController;
 class SyncCredentialStore;
@@ -40,6 +41,7 @@ private:
     std::unique_ptr<StartupController> m_startup;
     std::unique_ptr<UpdateController> m_updates;
     std::unique_ptr<WindowChromeController> m_chrome;
+    std::unique_ptr<RuntimeProbes> m_probes;
     QQmlApplicationEngine m_engine;
     std::unique_ptr<DesktopTray> m_tray;
     std::unique_ptr<ApplicationMenus> m_menus;

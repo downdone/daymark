@@ -1,6 +1,5 @@
 #include <QScreen>
 #include "TaskWorkspace.h"
-#include "telemetry/Telemetry.h"
 #include "OfficialServiceConfig.h"
 #include "platform/common/QtWindowPlatform.h"
 #include "services/ReminderSchedule.h"
@@ -17,7 +16,7 @@
 #include "services/RecurrenceService.h"
 #include "services/TaskCycleService.h"
 #include "persistence/DataTransfer.h"
-#include "sync/Journal.h"
+#include "TaskWorker_p.h"
 #include <QUrl>
 #include <QSettings>
 #include <QTextBoundaryFinder>
@@ -168,50 +167,25 @@ void TaskListModel::replace(const QList<Task>& tasks,const QDate& today,int grou
     if(oldCount!=m_tasks.size() || oldHierarchy!=m_hasHierarchy)emit countChanged();
 }
 
-// Created without a DB connection; connection creation and destruction occur on the worker thread.
-class TaskWorker final : public QObject {
-public:
-    SqliteDatabase database;
-    std::unique_ptr<TaskRepository> repository;
-    std::unique_ptr<TaskService> service;
-    std::unique_ptr<CatalogRepository> catalog;
-    std::unique_ptr<CatalogService> catalogService;
-    std::unique_ptr<RecurrenceRepository> recurrence;
-    std::unique_ptr<RecurrenceService> recurrenceService;
-    std::unique_ptr<TaskCycleRepository> cycles;
-    std::unique_ptr<TaskCycleService> cycleService;
-    std::optional<ImportPlan> pendingImport;
-    quint64 profileGeneration=0,pendingImportGeneration=0;
-    SystemClock clock;
-    template<class T,class F> Result<T> mutate(F command){
-        sync::Journal journal(database.connection());const auto profile=journal.profile();if(!profile.ok())return Result<T>::failure(profile.error.code,profile.error.key);const bool capture=profile.value.value("mode")==QStringLiteral("ACCOUNT");
-        ScopedTransaction tx(database.connection());if(!tx.active())return Result<T>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));
-        const auto before=capture?sync::Mapping(database.connection()).capture():Result<sync::Graph>{};if(!before.ok())return Result<T>::failure(before.error.code,before.error.key);
-        auto result=command();if(!result.ok())return result;
-        if(capture){const auto after=sync::Mapping(database.connection()).capture();if(!after.ok())return Result<T>::failure(after.error.code,after.error.key);const auto recorded=journal.record(before.value,after.value);if(!recorded.ok())return Result<T>::failure(recorded.error.code,recorded.error.key);}
-        if(!tx.commit())return Result<T>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));return result;
-    }
-    Result<QList<Task>> load(const QString& path)
-    {
-        ++profileGeneration;pendingImport.reset();
-        recurrenceService.reset();recurrence.reset();service.reset();cycleService.reset();cycles.reset();repository.reset();catalogService.reset();catalog.reset();
-        const auto opened=database.open(path);
-        if(!opened.ok()) return {{},opened.error};
-        repository=std::make_unique<TaskRepository>(database.connection());
-        catalog=std::make_unique<CatalogRepository>(database.connection());
-        catalogService=std::make_unique<CatalogService>(*catalog,clock);
-        cycles=std::make_unique<TaskCycleRepository>(database.connection());
-        cycleService=std::make_unique<TaskCycleService>(*cycles,*repository,clock);
-        service=std::make_unique<TaskService>(*repository,clock,catalogService.get(),cycleService.get());
-        recurrence=std::make_unique<RecurrenceRepository>(database.connection());
-        recurrenceService=std::make_unique<RecurrenceService>(*recurrence,*repository,clock);
-        const auto advanced=mutate<int>([&]{return cycleService->advance();});if(!advanced.ok())return {{},advanced.error};
-        return repository->all();
-    }
-};
-
-TaskWorkspace::TaskWorkspace(QObject* parent) : QObject(parent),m_today(m_clock.localToday())
+void TaskWorkspace::installSnapshot(const WorkspaceSnapshot& snapshot)
 {
+    m_cache=snapshot.tasks;
+    m_catalog=snapshot.catalog;
+    m_rules=snapshot.rules;
+    m_taskNotifications=snapshot.notifications;
+    m_reminderCandidates=snapshot.candidates;
+}
+
+TaskWorkspace::TaskWorkspace(QObject* parent) : AccountPort(parent),m_today(m_clock.localToday())
+{
+    connect(this,&TaskWorkspace::stateChanged,this,
+        [this,ready=m_ready,busy=m_busy,view=m_view,scope=m_scope,date=m_calendarDate,prefs=m_preferences]() mutable {
+            if(ready!=m_ready){ready=m_ready;emit readyChanged();}
+            if(busy!=m_busy){busy=m_busy;emit busyChanged();}
+            if(view!=m_view || scope!=m_scope){view=m_view;scope=m_scope;emit navigationChanged();}
+            if(date!=m_calendarDate){date=m_calendarDate;emit calendarDateChanged();}
+            if(prefs!=m_preferences){prefs=m_preferences;emit preferencesChanged();}
+        });
     m_worker=new TaskWorker;
     m_worker->moveToThread(&m_thread);
     connect(&m_thread,&QThread::finished,m_worker,&QObject::deleteLater);
@@ -288,77 +262,19 @@ void TaskWorkspace::reload()
     QPointer<TaskWorkspace> self(this);auto* worker=m_worker;const auto path=m_path;
     QMetaObject::invokeMethod(worker,[self,worker,path]{
         const auto result=worker->load(path);
-        const auto catalogs=result.ok()?worker->catalog->all():Result<QList<CatalogItem>>{{},result.error};
-        const auto rules=result.ok()?worker->recurrence->all():Result<QList<RecurrenceRule>>{{},result.error};
-        const auto events=result.ok()?EventRepository(worker->database.connection()).all():Result<QList<CalendarEvent>>{{},result.error};
-        if(self) QMetaObject::invokeMethod(self.data(),[self,result,catalogs,rules,events]{
+        if(self) QMetaObject::invokeMethod(self.data(),[self,result]{
             if(!self)return;
-            self->m_busy=false;self->m_ready=result.ok() && catalogs.ok() && rules.ok();self->m_error=result.ok()?(catalogs.ok()?rules.error:catalogs.error):result.error;
-            if(catalogs.ok())self->m_catalog=catalogs.value;
-            if(result.ok())self->m_cache=result.value;
-            if(rules.ok())self->m_rules=rules.value;
-            if(events.ok())self->m_events=events.value;else {self->m_error=events.error;self->m_ready=false;}
-            if(self->m_ready)self->publishCommittedSnapshot(QStringLiteral("restore"));
+            self->m_busy=false;
+            self->m_ready=result.ok();
+            self->m_error=result.error;
+            if(self->m_ready){
+                self->installSnapshot(result.value);
+                self->publishCommittedSnapshot(QStringLiteral("restore"));
+            }
             emit self->stateChanged();emit self->operationFinished(QStringLiteral("load"),self->m_ready);
             if(self->m_ready)self->maintain();
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);
-}
-void TaskWorkspace::refresh(bool snapshotChanged)
-{
-    if(snapshotChanged){
-    QHash<QString,QString> paths;const auto tree=categoryTree();for(int i=0;i<tree.size();++i)paths.insert(tree[i].toMap().value("id").toString(),QStringLiteral("%1").arg(i+1,8,10,QLatin1Char('0')));for(auto& task:m_cache)task.categoryOrderPath=task.projectId.isEmpty() && task.areaId.isEmpty()?QStringLiteral("00000000"):paths.value(task.projectId.isEmpty()?task.areaId:task.projectId,QStringLiteral("99999999"));
-    QSet<QString> deleted;for(const auto& task:m_cache)if(!task.deletedAtUtc.isEmpty())deleted.insert(task.id);for(auto& task:m_cache)task.parentDeleted=deleted.contains(task.parentTaskId);
-    QHash<QString,int> total;for(const auto& task:m_cache)if(!task.parentTaskId.isEmpty() && task.deletedAtUtc.isEmpty())++total[task.parentTaskId];for(auto& task:m_cache)task.totalSubtasks=total.value(task.id);
-    QHash<QString,int> pending;for(const auto& task:m_cache)if(!task.parentTaskId.isEmpty() && task.deletedAtUtc.isEmpty() && task.status==QStringLiteral("OPEN"))++pending[task.parentTaskId];for(auto& task:m_cache)task.pendingSubtasks=pending.value(task.id);
-    m_events.clear();for(const auto& task:m_cache)if(task.schedule && task.deletedAtUtc.isEmpty())m_events.append(EventService::projection(task));
-
-    m_viewCounts.clear();for(const auto& code:QStringList{QStringLiteral("today"),QStringLiteral("scheduled"),QStringLiteral("all"),QStringLiteral("important"),QStringLiteral("completed"),QStringLiteral("inbox"),QStringLiteral("trash")}){int count=0;for(const auto& task:m_cache)if(QueryService::inView(task,code,m_today))++count;m_viewCounts.insert(code,count);}
-    m_taskIndex.clear();m_taskIndex.reserve(m_cache.size());for(qsizetype row=0;row<m_cache.size();++row)m_taskIndex.insert(m_cache[row].id,row);
-    m_nextReminder=ReminderSchedule::nextPending(m_cache);
-    m_nextCycle={};
-    for(const auto& t:m_cache)if(t.cycle && t.cycle->rule.active && t.cycle->nextStartUtc.isValid() &&
-                                 t.status==QStringLiteral("COMPLETED") && t.deletedAtUtc.isEmpty() && !t.syncRemoteDeletionPending &&
-                                 (!m_nextCycle.isValid() || t.cycle->nextStartUtc<m_nextCycle))m_nextCycle=t.cycle->nextStartUtc;
-    }
-    const int groupRole=m_view==QStringLiteral("today") ? TaskListModel::Section : m_view==QStringLiteral("upcoming") ? TaskListModel::StartOn : m_view.startsWith(QStringLiteral("project:")) ? TaskListModel::HeadingTitle : m_view==QStringLiteral("scheduled") ? TaskListModel::PlannedDate : m_view==QStringLiteral("completed") ? TaskListModel::CompletionMonth : m_view==QStringLiteral("trash") ? TaskListModel::DeletedAt : (m_view==QStringLiteral("anytime") || m_view==QStringLiteral("all")) ? TaskListModel::ContextGroup : 0;
-    m_tasks.replace(QueryService::select(m_cache,m_view,m_today,m_search,m_includeCompleted,m_tagFilter,m_upcomingDays,m_historyDays,m_projectFilter,m_view==QStringLiteral("trash") ? QSet<QString>{} : m_collapsedTasks,(smartView() || !m_search.isEmpty() || m_preferences.value(QStringLiteral("listShowSubtasks")).toBool()),m_view==QStringLiteral("trash") || !smartView()),m_today,groupRole);
-    if(snapshotChanged){
-        m_todayTasks.replace(QueryService::select(m_cache,QStringLiteral("today"),m_today,{},false,{},0,0,{}, {},true,false),m_today);
-        m_deadlineTasks.replace(QueryService::select(m_cache,QStringLiteral("deadlines"),m_today,{},false,{},m_upcomingDays),m_today);
-        refreshWidgetBrowse();
-    }
-    refreshReminderAlerts();
-}
-void TaskWorkspace::invalidateProjectionProfile()
-{
-    ++m_profileGeneration;
-    m_committedTaskVersions.clear();m_committedCatalogVersions.clear();m_committedCycleVersions.clear();
-    emit profileGenerationChanged();
-}
-void TaskWorkspace::publishCommittedSnapshot(const QString& source)
-{
-    refresh();
-    QHash<QString,qint64> tasks,catalog,cycles;
-    tasks.reserve(m_cache.size());catalog.reserve(m_catalog.size());
-    for(const auto& task:m_cache)if(task.deletedAtUtc.isEmpty() && !task.syncRemoteDeletionPending){
-        tasks.insert(task.id,task.rowVersion);
-        if(task.cycle)cycles.insert(task.id,task.cycle->rowVersion);
-    }
-    for(const auto& item:m_catalog)catalog.insert(item.kind+QLatin1Char(':')+item.id,item.rowVersion);
-    const auto changed=[](const QHash<QString,qint64>& previous,const QHash<QString,qint64>& current){
-        QStringList ids;
-        for(auto it=current.cbegin();it!=current.cend();++it)if(previous.value(it.key(),-1)!=it.value())ids.append(it.key());
-        for(auto it=previous.cbegin();it!=previous.cend();++it)if(!current.contains(it.key()))ids.append(it.key());
-        return ids;
-    };
-    const auto taskIds=changed(m_committedTaskVersions,tasks),catalogIds=changed(m_committedCatalogVersions,catalog);
-    const auto cycleIds=changed(m_committedCycleVersions,cycles);
-    m_committedTaskVersions=std::move(tasks);m_committedCatalogVersions=std::move(catalog);
-    m_committedCycleVersions=std::move(cycles);
-    if(taskIds.isEmpty() && catalogIds.isEmpty() && cycleIds.isEmpty())return;
-    emit snapshotCommitted({{"profileGeneration",profileGeneration()},{"projectionRevision",QString::number(++m_projectionRevision)},
-                            {"source",source},{"changedTaskIds",taskIds},{"changedCatalogIds",catalogIds},{"changedCycleTaskIds",cycleIds}});
 }
 void TaskWorkspace::setTaskChildrenExpanded(const QString& id,bool expanded)
 {
@@ -400,55 +316,6 @@ void TaskWorkspace::setSearch(const QString& search)
     emit stateChanged();
 }
 void TaskWorkspace::refreshClock(){const auto today=m_clock.localToday();if(today!=m_today){m_today=today;refresh();}emit stateChanged();m_refreshPending=true;m_pendingMaintenance.start(0);}
-void TaskWorkspace::switchSyncDatabase(const QString& path,std::function<void(Result<void>)> completed)
-{
-    if(!m_ready || !begin()){completed(Result<void>::failure(ErrorCode::Cancelled,QStringLiteral("syncWorkspaceBusy")));return;}
-    ++m_importGeneration;m_importSummary.clear();invalidateProjectionProfile();
-    const auto previous=m_path;m_ready=false;refreshReminderAlerts();m_undoTimer.stop();m_lastDeleted.clear();m_lastBatchDeleted.clear();m_taskEditHistory.clear();m_historyTaskId.clear();m_collapsedTasks.clear();m_eventUndoId.clear();m_view=QStringLiteral("inbox");m_scope=m_view;m_search.clear();m_tagFilter.clear();m_projectFilter.clear();
-    QPointer<TaskWorkspace> self(this);auto* worker=m_worker;
-    QMetaObject::invokeMethod(worker,[self,worker,path,previous,completed=std::move(completed)]{
-        auto tasks=worker->load(path);const auto loadError=tasks.error;if(!tasks.ok())tasks=worker->load(previous);
-        const auto catalog=tasks.ok()?worker->catalog->all():Result<QList<CatalogItem>>{};const auto rules=tasks.ok()?worker->recurrence->all():Result<QList<RecurrenceRule>>{};
-        if(self)QMetaObject::invokeMethod(self.data(),[self,path,previous,tasks,catalog,rules,loadError,completed]{if(!self)return;self->m_busy=false;self->m_ready=tasks.ok() && catalog.ok() && rules.ok();self->m_path=loadError.code==ErrorCode::None?path:previous;self->loadReminderPresentation();self->loadWidgetBrowsePreferences();if(self->m_ready){self->m_cache=tasks.value;self->m_catalog=catalog.value;self->m_rules=rules.value;self->publishCommittedSnapshot(QStringLiteral("restore"));}self->m_error=loadError;emit self->stateChanged();completed(Result<void>{loadError});if(self->m_ready)self->maintain();},Qt::QueuedConnection);
-    },Qt::QueuedConnection);
-}
-void TaskWorkspace::telemetryExecute(const QString& binding,const QString& operation,const QJsonObject& input,std::function<void(Result<QJsonObject>)> completed)
-{
-    if(!m_ready){completed(Result<QJsonObject>::failure(ErrorCode::Cancelled,QStringLiteral("syncWorkspaceNotReady")));return;}
-    const auto file=telemetry::Queue::path(m_path,binding);QPointer<TaskWorkspace> self(this);
-    QMetaObject::invokeMethod(m_worker,[self,file,binding,operation,input,completed=std::move(completed)]{
-        const auto result=telemetry::Queue::execute(file,binding,operation,input);
-        if(self)QMetaObject::invokeMethod(self.data(),[self,result,completed]{if(self)completed(result);},Qt::QueuedConnection);
-    },Qt::QueuedConnection);
-}
-void TaskWorkspace::syncExecute(const QString& operation,const QJsonObject& input,std::function<void(Result<QJsonObject>)> completed)
-{
-    if((operation==QStringLiteral("batch") || operation==QStringLiteral("snapshot")) && m_syncApplyPaused){
-        if(input.contains(QStringLiteral("generation")) && m_syncState.contains(QStringLiteral("generation")) && input.value(QStringLiteral("generation")).toVariant()!=m_syncState.value(QStringLiteral("generation"))){completed(Result<QJsonObject>::failure(ErrorCode::Cancelled,QStringLiteral("syncStaleCallback")));return;}
-        QPointer<TaskWorkspace> self(this);QTimer::singleShot(100,this,[self,operation,input,completed=std::move(completed)]()mutable{if(self)self->syncExecute(operation,input,std::move(completed));});return;
-    }
-    if(!m_ready){completed(Result<QJsonObject>::failure(ErrorCode::Cancelled,QStringLiteral("syncWorkspaceNotReady")));return;}
-    QPointer<TaskWorkspace> self(this);auto* worker=m_worker;const auto generation=m_profileGeneration;
-    QMetaObject::invokeMethod(worker,[self,worker,operation,input,generation,completed=std::move(completed)]{
-        Result<QJsonObject> result;
-        if(operation==QStringLiteral("bind") && !sync::supportsTaskCycles(input.value("capabilities").toObject())){
-            const auto cycleData=worker->cycles->hasAny();
-            if(!cycleData.ok())result.error=cycleData.error;
-            else if(cycleData.value)result.error={ErrorCode::ValidationError,QStringLiteral("cycleSyncUnsupported")};
-        }
-        if(result.ok() && (operation==QStringLiteral("bind") || operation==QStringLiteral("reconcile") || operation==QStringLiteral("rebuild"))){
-            const auto backup=worker->database.createSnapshot(QFileInfo(worker->database.connection().databaseName()).dir().filePath(QStringLiteral("backups/accounts")));
-            if(!backup.ok())result.error=backup.error;
-        }
-        if(result.ok()){
-            ScopedTransaction tx(worker->database.connection());if(!tx.active())result=Result<QJsonObject>::failure(ErrorCode::PersistenceError,QStringLiteral("syncDatabaseWrite"));
-            else{result=sync::Journal(worker->database.connection()).execute(operation,input);if(result.ok() && !tx.commit())result=Result<QJsonObject>::failure(ErrorCode::PersistenceError,QStringLiteral("syncDatabaseWrite"));}
-        }
-        const bool changed=result.ok() && (operation==QStringLiteral("batch") || operation==QStringLiteral("snapshot") || operation==QStringLiteral("resolve"));
-        const auto tasks=changed?worker->repository->all():Result<QList<Task>>{};const auto catalog=changed?worker->catalog->all():Result<QList<CatalogItem>>{};const auto rules=changed?worker->recurrence->all():Result<QList<RecurrenceRule>>{};
-        if(self)QMetaObject::invokeMethod(self.data(),[self,result,changed,tasks,catalog,rules,generation,completed]{if(!self)return;if(self->m_profileGeneration!=generation){completed(Result<QJsonObject>::failure(ErrorCode::Cancelled,QStringLiteral("syncStaleCallback")));return;}auto final=result;if(changed){if(!tasks.ok())final.error=tasks.error;else if(!catalog.ok())final.error=catalog.error;else if(!rules.ok())final.error=rules.error;else{self->m_cache=tasks.value;self->m_catalog=catalog.value;self->m_rules=rules.value;self->publishCommittedSnapshot(QStringLiteral("sync"));emit self->stateChanged();}}completed(final);},Qt::QueuedConnection);
-    },Qt::QueuedConnection);
-}
 const Task* TaskWorkspace::cachedTask(const QString& id) const
 {
     const auto found=m_taskIndex.constFind(id);
@@ -477,12 +344,12 @@ void TaskWorkspace::finishTask(const QString& operation,const Result<Task>& resu
     m_busy=false;m_error=result.error;
     if(result.ok()) {
         m_info=m_pendingInfo;
-        auto it=std::find_if(m_cache.begin(),m_cache.end(),[&](const Task& t){return t.id==result.value.id;});
-        if(it==m_cache.end())m_cache.append(result.value);else *it=result.value;
+        // runTask already installed the committed rows, including joined fields.
         if(operation==QStringLiteral("delete")) {m_lastDeleted=result.value.id;m_lastBatchDeleted.clear();m_undoTimer.start();}
         if(operation==QStringLiteral("restore")) {m_lastDeleted.clear();m_lastBatchDeleted.clear();m_undoTimer.stop();}
         publishCommittedSnapshot(QStringLiteral("local"));
     }
+    if(result.ok())emit localMutationCommitted();
     emit stateChanged();emit operationFinished(operation,result.ok());
     if(result.ok() && operation==QStringLiteral("calendarCreate"))emit calendarTaskCreated(result.value.id);
     if(result.ok() && operation==QStringLiteral("createSubtask"))emit subtaskCreated(result.value.id);
@@ -494,31 +361,30 @@ void TaskWorkspace::finishTask(const QString& operation,const Result<Task>& resu
 void TaskWorkspace::requestTaskEditHistory(const QString& id)
 {
     if(!m_ready)return;
-    m_historyTaskId=id;m_historyLoading=true;m_taskEditHistory.clear();m_taskCycleHistory.clear();emit historyChanged();
-    QPointer<TaskWorkspace> self(this);auto* worker=m_worker;const auto generation=m_profileGeneration;
-    QMetaObject::invokeMethod(worker,[self,worker,id,generation]{
-        const auto history=worker->repository->editHistory(id);const auto cycles=worker->cycles->history(id,0);
-        if(self)QMetaObject::invokeMethod(self.data(),[self,id,history,cycles,generation]{
-            if(!self || self->m_historyTaskId!=id || self->m_profileGeneration!=generation)return;
-            self->m_historyLoading=false;
-            if(history.ok() && cycles.ok()){self->m_taskEditHistory=history.value;self->m_taskCycleHistory=cycles.value;}
-            else{self->m_error=history.ok()?cycles.error:history.error;emit self->stateChanged();}
-            emit self->historyChanged();
-        },Qt::QueuedConnection);
-    },Qt::QueuedConnection);
+    const auto request=m_history.select(id);
+    emit historyChanged();
+    loadHistoryPage(request,true);
 }
 void TaskWorkspace::loadMoreCycleHistory()
 {
-    if(!m_ready || m_historyLoading || m_historyTaskId.isEmpty())return;
-    m_historyLoading=true;emit historyChanged();
-    QPointer<TaskWorkspace> self(this);auto* worker=m_worker;
-    const auto id=m_historyTaskId;const auto offset=m_taskCycleHistory.size();const auto generation=m_profileGeneration;
-    QMetaObject::invokeMethod(worker,[self,worker,id,offset,generation]{
-        const auto rows=worker->cycles->history(id,int(offset));
-        if(self)QMetaObject::invokeMethod(self.data(),[self,id,generation,rows]{
-            if(!self || self->m_historyTaskId!=id || self->m_profileGeneration!=generation)return;
-            self->m_historyLoading=false;
-            if(rows.ok())self->m_taskCycleHistory.append(rows.value);else{self->m_error=rows.error;emit self->stateChanged();}
+    if(!m_ready || !m_history.canLoadMore())return;
+    const auto request=m_history.next();
+    emit historyChanged();
+    loadHistoryPage(request,false);
+}
+void TaskWorkspace::loadHistoryPage(TaskHistoryModel::Request request,bool includeEdits)
+{
+    QPointer<TaskWorkspace> self(this);
+    auto* worker=m_worker;
+    QMetaObject::invokeMethod(worker,[self,worker,request,includeEdits]{
+        const auto edits=includeEdits?worker->repository->editHistory(request.id):Result<QVariantList>{};
+        const auto cycles=worker->cycles->history(request.id,int(request.offset));
+        if(self)QMetaObject::invokeMethod(self.data(),[self,request,edits,cycles]{
+            if(!self || !self->m_history.finish(request,edits,cycles))return;
+            if(!edits.ok() || !cycles.ok()){
+                self->m_error=edits.ok()?cycles.error:edits.error;
+                emit self->stateChanged();
+            }
             emit self->historyChanged();
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);
@@ -1154,7 +1020,7 @@ bool TaskWorkspace::purgeTasks(const QVariantList& selection,bool server)
 {
     if(server && (!m_syncState.value("authenticated").toBool() || !m_syncState.value("purge_supported").toBool())){m_error={ErrorCode::ValidationError,QStringLiteral("syncProtocolMismatch")};emit stateChanged();return false;}
     QList<QPair<QString,qint64>> items;for(const auto& v:selection){const auto entry=v.toMap();items.append({entry.value("taskId").toString(),entry.value("rowVersion").toLongLong()});}
-    return runCatalog([items,server](TaskWorker& worker){const auto profile=sync::Journal(worker.database.connection()).profile();if(!profile.ok())return Result<void>{profile.error};return worker.service->purge(items,server || profile.value.value("mode")!="ACCOUNT");},QStringLiteral("purge"),[this]{m_lastDeleted.clear();m_lastBatchDeleted.clear();m_undoTimer.stop();emit stateChanged();});
+    return runCatalog([items,server](TaskWorker& worker){const auto profile=worker.profile();if(!profile.ok())return Result<void>{profile.error};return worker.service->purge(items,server || profile.value.value("mode")!="ACCOUNT");},QStringLiteral("purge"),[this]{m_lastDeleted.clear();m_lastBatchDeleted.clear();m_undoTimer.stop();emit stateChanged();});
 }
 bool TaskWorkspace::batchTasks(const QVariantList& selection,const QString& action,const QString& value)
 {
@@ -1267,11 +1133,15 @@ QString TaskWorkspace::errorText() const
 QVariantList TaskWorkspace::catalog() const
 {
     QVariantList result;
+    QSet<QString> hiddenParents;
+    for(const auto& item:m_catalog)
+        if((item.kind==QStringLiteral("area") || item.kind==QStringLiteral("project")) &&
+           (item.archived || item.status!=QStringLiteral("OPEN")))hiddenParents.insert(item.id);
     for(const auto& item:m_catalog)result.append(QVariantMap{{"id",item.id},{"kind",item.kind},{"title",item.title},
         {"parentId",item.parentId},{"planningState",item.planningState},{"status",item.status},{"rowVersion",item.rowVersion},
         {"description",item.description},{"colorKey",item.colorKey},{"startOn",item.startOn?item.startOn->toString(Qt::ISODate):QString()},
         {"deadlineOn",item.deadlineOn?item.deadlineOn->toString(Qt::ISODate):QString()},{"archived",item.archived},
-        {"hidden",item.archived || std::any_of(m_catalog.begin(),m_catalog.end(),[&](const auto& area){return (area.kind==QStringLiteral("area") || area.kind==QStringLiteral("project")) && area.id==item.parentId && (area.archived || area.status!=QStringLiteral("OPEN"));})}});
+        {"hidden",item.archived || hiddenParents.contains(item.parentId)}});
     return result;
 }
 QVariantList TaskWorkspace::categoryTree() const
@@ -1296,27 +1166,52 @@ QVariantList TaskWorkspace::catalogOf(const QString& kind,const QString& parent)
         && (parent.isNull() || parent.isEmpty() || item.value(QStringLiteral("parentId")).toString()==parent))output.append(value);}
     return output;
 }
+namespace {
+// Only these four values are enriched by refresh(). Compare every other field,
+// including reminder delivery and pending remote deletion without version bumps.
+bool sameStoredTasks(const QList<Task>& stored,const QList<Task>& projected)
+{
+    if(stored.size()!=projected.size())return false;
+    for(qsizetype i=0;i<stored.size();++i){
+        Task row=stored.at(i);
+        const auto& cached=projected.at(i);
+        row.categoryOrderPath=cached.categoryOrderPath;
+        row.parentDeleted=cached.parentDeleted;
+        row.totalSubtasks=cached.totalSubtasks;
+        row.pendingSubtasks=cached.pendingSubtasks;
+        if(row!=cached)return false;
+    }
+    return true;
+}
+}
 bool TaskWorkspace::runCatalog(std::function<Result<void>(TaskWorker&)> command,const QString& operation,std::function<void()> completed)
 {
     if(!m_ready || !begin(operation!=QStringLiteral("maintenance") && operation!=QStringLiteral("calendarRange")))return false;
     QPointer<TaskWorkspace> self(this);auto* worker=m_worker;
     QMetaObject::invokeMethod(worker,[self,worker,operation,command=std::move(command),completed=std::move(completed)]{
-        const auto result=worker->mutate<void>([&]{return command(*worker);});
-        const auto tasks=worker->repository->all();const auto catalog=worker->catalog->all();const auto rules=worker->recurrence->all();
-        const auto events=EventRepository(worker->database.connection()).all();const auto history=worker->repository->reminderHistory();const auto alerts=worker->repository->reminderCandidates();
-        if(self)QMetaObject::invokeMethod(self.data(),[self,result,tasks,catalog,rules,events,history,alerts,operation,completed]{
+        const auto due=operation==QStringLiteral("maintenance")?worker->maintenanceDue(true):Result<bool>{true,{}};
+        const auto result=due.ok() && due.value
+            ? worker->mutate<void>([&]{return command(*worker);})
+            : Result<void>{due.error};
+        const auto read=worker->snapshot();
+        if(self)QMetaObject::invokeMethod(self.data(),[self,result,read,operation,completed]{
             if(!self)return;
             const auto sameVersions=[](const auto& a,const auto& b){if(a.size()!=b.size())return false;for(qsizetype i=0;i<a.size();++i)if(a[i].id!=b[i].id || a[i].rowVersion!=b[i].rowVersion)return false;return true;};
-            const bool unchanged=operation==QStringLiteral("maintenance") && tasks.ok() && catalog.ok() && rules.ok() && events.ok() && history.ok() && alerts.ok() && tasks.value==self->m_cache && sameVersions(catalog.value,self->m_catalog) && rules.value==self->m_rules && sameVersions(events.value,self->m_events) && history.value==self->m_taskNotifications && alerts.value==self->m_reminderCandidates;
-            self->m_busy=false;if((operation!=QStringLiteral("maintenance") && operation!=QStringLiteral("calendarRange")) || !result.ok())self->m_error=result.error;
-            if(tasks.ok())self->m_cache=tasks.value;else self->m_error=tasks.error;
-            if(catalog.ok())self->m_catalog=catalog.value;else self->m_error=catalog.error;
-            if(rules.ok())self->m_rules=rules.value;else self->m_error=rules.error;
-            if(events.ok())self->m_events=events.value;else self->m_error=events.error;
-            if(history.ok())self->m_taskNotifications=history.value;else self->m_error=history.error;
-            if(alerts.ok())self->m_reminderCandidates=alerts.value;else self->m_error=alerts.error;
-            const bool success=result.ok() && tasks.ok() && catalog.ok() && rules.ok() && events.ok() && history.ok() && alerts.ok();
-            if(success){if(!unchanged)self->publishCommittedSnapshot(operation==QStringLiteral("maintenance")?QStringLiteral("cycle"):QStringLiteral("local"));}else self->refresh();
+            const bool maintenance=operation==QStringLiteral("maintenance");
+            self->m_busy=false;
+            if((!maintenance && operation!=QStringLiteral("calendarRange")) || !result.ok())self->m_error=result.error;
+            const bool success=result.ok() && read.ok();
+            const auto& snapshot=read.value;
+            const bool unchanged=success && maintenance && sameVersions(snapshot.catalog,self->m_catalog) &&
+                snapshot.rules==self->m_rules && snapshot.notifications==self->m_taskNotifications &&
+                snapshot.candidates==self->m_reminderCandidates && sameStoredTasks(snapshot.tasks,self->m_cache);
+            if(!read.ok())self->m_error=read.error;
+            else if(!unchanged){
+                self->installSnapshot(snapshot);
+                if(success)self->publishCommittedSnapshot(maintenance?QStringLiteral("cycle"):QStringLiteral("local"));
+                else self->refresh();
+            }
+            if(success && !unchanged)emit self->localMutationCommitted();
             emit self->stateChanged();if(success && completed)completed();emit self->operationFinished(operation,success);
             if(operation==QStringLiteral("batch") && result.ok())self->maintain();
         },Qt::QueuedConnection);
@@ -1540,79 +1435,6 @@ void TaskWorkspace::maintain()
             QStringList titles;for(int i=0;i<qMin(10,int(claimed->size()));++i)titles.append(claimed->at(i).title);
             emit reminderReady(tr("%1 项任务到达提醒时间").arg(claimed->size()),titles.join(QLatin1Char('\n')));
         }
-    });
-}
-bool TaskWorkspace::runTransfer(const QString& operation,std::function<Result<QString>(TaskWorker&)> command)
-{
-    if(!m_ready || !begin())return false;
-    const auto importGeneration=m_importGeneration;
-    QPointer<TaskWorkspace> self(this);auto* worker=m_worker;
-    QMetaObject::invokeMethod(worker,[self,worker,operation,importGeneration,command=std::move(command)]{
-        const auto result=command(*worker);
-        const auto tasks=worker->repository->all();const auto catalog=worker->catalog->all();const auto rules=worker->recurrence->all();
-        const auto events=EventRepository(worker->database.connection()).all();
-        if(self)QMetaObject::invokeMethod(self.data(),[self,result,tasks,catalog,rules,events,operation,importGeneration]{
-            if(!self)return;
-            self->m_busy=false;
-            if(operation==QStringLiteral("previewImport") && importGeneration!=self->m_importGeneration){emit self->stateChanged();emit self->operationFinished(operation,false);return;}
-            self->m_error=result.error;
-            if(tasks.ok())self->m_cache=tasks.value;else self->m_error=tasks.error;
-            if(catalog.ok())self->m_catalog=catalog.value;else self->m_error=catalog.error;
-            if(rules.ok())self->m_rules=rules.value;else self->m_error=rules.error;
-            if(events.ok())self->m_events=events.value;else self->m_error=events.error;
-            if(result.ok() && (operation!=QStringLiteral("previewImport") || importGeneration==self->m_importGeneration)) {
-                self->m_info=result.value;
-                if(operation==QStringLiteral("previewImport"))self->m_importSummary=result.value;
-                if(operation==QStringLiteral("applyImport")){
-                    self->m_importSummary.clear();self->m_lastDeleted.clear();self->m_lastBatchDeleted.clear();
-                    QSettings settings(QFileInfo(self->m_path).dir().filePath(QStringLiteral("ui.ini")),QSettings::IniFormat);
-                    self->m_sundayFirst=settings.value(QStringLiteral("calendar/sundayFirst"),false).toBool();
-                    self->m_themeMode=qBound(0,settings.value(QStringLiteral("appearance/themeMode"),0).toInt(),2);
-                    self->m_textScale=qBound(1.0,settings.value(QStringLiteral("appearance/textScale"),1.0).toDouble(),2.0);
-                }
-            }
-            const bool success=result.ok() && tasks.ok() && catalog.ok() && rules.ok() && events.ok();
-            if(success && operation==QStringLiteral("applyImport")){self->invalidateProjectionProfile();self->publishCommittedSnapshot(QStringLiteral("restore"));}else self->refresh();
-            emit self->stateChanged();emit self->operationFinished(operation,success);
-        },Qt::QueuedConnection);
-    },Qt::QueuedConnection);return true;
-}
-bool TaskWorkspace::exportData(const QString& input,bool csv)
-{
-    const QUrl url(input);const auto path=url.isLocalFile()?url.toLocalFile():input;
-    return runTransfer(QStringLiteral("export"),[path,csv](TaskWorker& w){DataTransfer transfer(w.database);const auto result=csv?transfer.exportCsv(path):transfer.exportJson(path);return Result<QString>{result.ok()?tr("已导出：%1").arg(QDir::toNativeSeparators(path)):QString(),result.error};});
-}
-bool TaskWorkspace::previewImport(const QString& input,bool snapshot)
-{
-    const QUrl url(input);const auto path=url.isLocalFile()?url.toLocalFile():input;
-    if(m_busy)return false;
-    m_importSummary.clear();
-    return runTransfer(QStringLiteral("previewImport"),[path,snapshot](TaskWorker& w){
-        w.pendingImport.reset();const auto plan=DataTransfer::preview(path,snapshot);if(!plan.ok())return Result<QString>{{},plan.error};
-        w.pendingImport=plan.value;w.pendingImportGeneration=w.profileGeneration;return Result<QString>{tr("校验通过：%1 行数据。预览保留在内存，当前数据库尚未修改。").arg(plan.value.rows),{}};
-    });
-}
-void TaskWorkspace::discardImport()
-{
-    ++m_importGeneration;
-    if(m_info==m_importSummary)m_info.clear();
-    m_importSummary.clear();
-    QMetaObject::invokeMethod(m_worker,[worker=m_worker]{worker->pendingImport.reset();},Qt::QueuedConnection);
-    emit stateChanged();
-}
-bool TaskWorkspace::applyImport(bool replace)
-{
-    return runTransfer(QStringLiteral("applyImport"),[replace](TaskWorker& w){
-        if(!w.pendingImport || w.pendingImportGeneration!=w.profileGeneration)return Result<QString>::failure(ErrorCode::ValidationError,QStringLiteral("importInvalid"));
-        sync::Journal journal(w.database.connection());const auto profile=journal.profile();if(!profile.ok())return Result<QString>{{},profile.error};const bool account=profile.value.value("mode")==QStringLiteral("ACCOUNT");
-        if(account && replace)return Result<QString>::failure(ErrorCode::ValidationError,QStringLiteral("syncReplaceSeparateProfile"));
-        std::unique_ptr<ScopedTransaction> scope;if(account){scope=std::make_unique<ScopedTransaction>(w.database.connection());if(!scope->active())return Result<QString>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));}
-        const auto before=account?sync::Mapping(w.database.connection()).capture():Result<sync::Graph>{};if(!before.ok())return Result<QString>{{},before.error};
-        auto plan=*w.pendingImport;
-        if(account)plan.document.remove(QStringLiteral("settings"));
-        DataTransfer transfer(w.database);const auto result=transfer.apply(plan,replace);if(!result.ok())return Result<QString>{{},result.error};
-        if(account){const auto after=sync::Mapping(w.database.connection()).capture();if(!after.ok())return Result<QString>{{},after.error};const auto recorded=journal.recordImport(before.value,after.value);if(!recorded.ok())return Result<QString>{{},recorded.error};if(!scope->commit())return Result<QString>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));}
-        w.pendingImport.reset();return Result<QString>{tr("已导入 %1 行，跳过 %2 行ID冲突。%3%4").arg(result.value.added).arg(result.value.skipped).arg(replace?tr("替换前已创建完整备份。"):QString()).arg(result.value.settingsApplied?QString():tr("数据已提交，但外观设置未能保存；请在设置页重试。")),{}};
     });
 }
 void TaskWorkspace::setThemeMode(int mode)

@@ -3,9 +3,12 @@
 #include "Identity.h"
 #include "CycleMapping.h"
 #include "persistence/TaskRepository.h"
-#include "services/ReminderSchedule.h"
+#include "domain/ScheduleRules.h"
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QSqlError>
+#include <algorithm>
+#include <utility>
 #include <QTimeZone>
 #include <QMap>
 
@@ -44,7 +47,52 @@ class Mapping final {
   public:
     explicit Mapping(QSqlDatabase db, QJsonArray overlay = {})
         : db(db), overlay(std::move(overlay)) {}
-    Result<Graph> capture() const {
+    Result<Graph> capture() const { return captureImpl(nullptr); }
+
+    // Only local command derivation may omit equal leaves. Keep the partial
+    // graph private so it cannot escape as a bootstrap or reconciliation graph.
+    class JournalFrame {
+        friend class Mapping;
+        Graph graph;
+        QList<Task> rows;
+        QHash<QString, qsizetype> deferred;
+        QSet<QString> parents;
+    };
+
+    Result<JournalFrame> journalFrame() const {
+        JournalFrame frame;
+        auto graph = captureImpl(&frame);
+        if (!graph.ok()) return {{}, graph.error};
+        frame.graph = std::move(graph.value);
+        return {std::move(frame), {}};
+    }
+
+    Result<std::pair<Graph, Graph>> journalGraphs(JournalFrame before, JournalFrame after) const {
+        auto materialize = [this](JournalFrame &frame, const JournalFrame &other) -> Result<void> {
+            for (auto it = frame.deferred.cbegin(); it != frame.deferred.cend(); ++it) {
+                const auto &task = frame.rows.at(it.value());
+                const auto match = other.deferred.constFind(task.id);
+                if (match != other.deferred.cend() && !frame.parents.contains(task.id) &&
+                    !other.parents.contains(task.id) && task == other.rows.at(match.value()))
+                    continue;
+                const auto value = taskValue(task, {{"sync_legacy_json", QJsonValue::Null}});
+                const auto encoded = normalize(entity("task", value));
+                if (!encoded.ok()) return {encoded.error};
+                const auto e = encoded.value.toObject();
+                frame.graph.entities.insert(key(e), e);
+                frame.graph.localVersions.insert(key(e), qMax<qint64>(1, task.rowVersion));
+            }
+            return {};
+        };
+        const auto old = materialize(before, after);
+        if (!old.ok()) return {{}, old.error};
+        const auto latest = materialize(after, before);
+        if (!latest.ok()) return {{}, latest.error};
+        return {{std::move(before.graph), std::move(after.graph)}, {}};
+    }
+
+  private:
+    Result<Graph> captureImpl(JournalFrame *frame) const {
         Graph graph;
         const auto identity = Identity::load(db, overlay);
         if (!identity.ok())
@@ -52,11 +100,22 @@ class Mapping final {
         const auto taskResult = TaskRepository(db).all(true);
         if (!taskResult.ok())
             return {{}, taskResult.error};
+        const bool hasRules = std::any_of(taskResult.value.cbegin(), taskResult.value.cend(),
+                                          [](const Task &t) { return !t.recurrenceId.isEmpty(); });
+        const bool defer = frame && !hasRules && identity.value.aliases.isEmpty() &&
+                           identity.value.bindings.isEmpty() && identity.value.sources.isEmpty();
         QHash<QString, Task> tasks;
-        for (const auto &t : taskResult.value)
-            tasks.insert(t.id, t);
+        if (hasRules) {
+            for (const auto &t : taskResult.value) tasks.insert(t.id, t);
+        }
+        if (defer) {
+            frame->rows = taskResult.value;
+            frame->deferred.reserve(taskResult.value.size());
+        }
         QHash<QString, QJsonObject> rawTasks;
-        auto rows = read(QStringLiteral("tasks"));
+        // TaskRepository already loaded the task facts. Only the wire-specific
+        // legacy fields are needed from the raw table.
+        auto rows = read(QStringLiteral("tasks"), true);
         if (!rows.ok())
             return {{}, rows.error};
         for (const auto &r : rows.value)
@@ -64,16 +123,30 @@ class Mapping final {
         const auto cycles = CycleMapping(db).history();
         if (!cycles.ok())
             return {{}, cycles.error};
+        Error invalidEntity;
         auto add = [&](const QString &type, const QJsonObject &value, qint64 version) {
             auto e = entity(type, value);
             const auto n = normalize(e);
-            if (n.ok())
-                e = n.value.toObject();
+            if (!n.ok()) {
+                invalidEntity = n.error;
+                return;
+            }
+            e = n.value.toObject();
             graph.entities.insert(key(e), e);
             graph.localVersions.insert(key(e), qMax<qint64>(1, version));
         };
-        for (const auto &t : taskResult.value) {
-            const auto raw = rawTasks.value(t.id);
+        const QJsonObject noMetadata{{"sync_legacy_json", QJsonValue::Null}};
+        for (qsizetype i = 0; i < taskResult.value.size(); ++i) {
+            const auto &t = taskResult.value.at(i);
+            const auto raw = rawTasks.value(t.id, noMetadata);
+            if (defer) {
+                if (!t.parentTaskId.isEmpty()) frame->parents.insert(t.parentTaskId);
+                if (!t.cycle && t.purgedAtUtc.isEmpty() && t.links.isEmpty() && t.tagIds.isEmpty() &&
+                    t.headingId.isEmpty() && raw.value("sync_legacy_json").isNull()) {
+                    frame->deferred.insert(t.id, i);
+                    continue;
+                }
+            }
             auto v = taskValue(t, raw);
             if(t.cycle && t.purgedAtUtc.isEmpty())
                 v.insert("cycle", CycleMapping::encode(*t.cycle,cycles.value.value(t.id)));
@@ -237,11 +310,16 @@ class Mapping final {
         // Sort scopes describe actual persisted ordering, not a query's filter.
         QMap<QString, QList<QPair<qint64, QString>>> scopes;
         QHash<QString, QPair<QString, QString>> scopeInfo;
+        QHash<QPair<QString, QString>, QString> scopeIds;
         auto member = [&](const QString &kind, const QString &subject, qint64 order,
                           const QString &id) {
-            const auto scope = orderingId(kind, subject);
+            const auto key = qMakePair(kind, subject);
+            auto &scope = scopeIds[key];
+            if (scope.isEmpty()) {
+                scope = orderingId(kind, subject);
+                scopeInfo.insert(scope, key);
+            }
             scopes[scope].append({order, id});
-            scopeInfo.insert(scope, {kind, subject});
         };
         for (const auto &t : taskResult.value) {
             member("task_siblings", t.parentTaskId, t.sortOrder, t.id);
@@ -257,7 +335,7 @@ class Mapping final {
                                                  : r.value("parent_id").toString(),
                    r.value("sort_order").toInteger(), r.value("id").toString());
         for (auto it = scopes.begin(); it != scopes.end(); ++it) {
-            auto members = it.value();
+            auto &members = it.value();
             std::sort(members.begin(), members.end());
             QJsonArray ids;
             for (const auto &m : members)
@@ -283,7 +361,9 @@ class Mapping final {
             value.insert("ordered_ids", QJsonArray{});
             add(QStringLiteral("ordering_scope"), value, 1);
         }
-        const auto normalized = normalize(QJsonObject{{"entities", graph.array()},
+        // Entries are already normalized above and keyed uniquely by type/id.
+        if (invalidEntity.code != ErrorCode::None) return {{}, invalidEntity};
+        const auto normalized = normalize(QJsonObject{
                                                       {"aliases", graph.aliases},
                                                       {"successor_edges", graph.edges}});
         if (!normalized.ok())
@@ -292,6 +372,7 @@ class Mapping final {
         graph.edges = normalized.value.toObject().value("successor_edges").toArray();
         return identity.value.canonicalize(std::move(graph));
     }
+  public:
     Result<void> apply(const QJsonArray &incoming) const {
         QSqlQuery deferred(db);
         if (!deferred.exec(QStringLiteral("PRAGMA defer_foreign_keys=ON")))
@@ -338,13 +419,20 @@ class Mapping final {
             }
         return {};
     }
-    Result<QList<QJsonObject>> read(const QString &table) const {
+    Result<QList<QJsonObject>> read(const QString &table, bool onlyMetadata = false) const {
         static const QStringList allowed{"tasks", "areas",    "projects",
                                          "tags",  "headings", "recurrence_templates"};
         if (!allowed.contains(table))
             return {{}, failure()};
         QSqlQuery q(db);
-        if (!q.exec("SELECT * FROM " + table + " ORDER BY id"))
+        const auto columns = table == "tasks"
+            ? QStringLiteral("id,sync_occurrence_key,sync_occurrence_on,sync_legacy_json")
+            : QStringLiteral("*");
+        const auto filter = onlyMetadata && table == "tasks"
+            ? QStringLiteral(" WHERE sync_occurrence_key IS NOT NULL OR sync_occurrence_on IS NOT NULL OR sync_legacy_json IS NOT NULL")
+            : QString();
+        q.setForwardOnly(true);
+        if (!q.exec("SELECT " + columns + " FROM " + table + filter + " ORDER BY id"))
             return {{}, {ErrorCode::PersistenceError, QStringLiteral("databaseRead")}};
         QList<QJsonObject> rows;
         const auto record = q.record();
@@ -363,6 +451,8 @@ class Mapping final {
             }
             rows.append(row);
         }
+        if (q.lastError().isValid())
+            return {{}, {ErrorCode::PersistenceError, QStringLiteral("databaseRead")}};
         return {rows, {}};
     }
 
@@ -641,7 +731,7 @@ class Mapping final {
                 if (repeat == "NONE")
                     fired = now();
                 else {
-                    const auto next = ReminderSchedule::nextAfter(
+                    const auto next = ScheduleRules::nextAfter(
                         QDateTime::fromString(anchor, Qt::ISODateWithMs), repeat, every,
                         QTimeZone(zone.toUtf8()), QDateTime::currentDateTimeUtc());
                     if (next.isValid())

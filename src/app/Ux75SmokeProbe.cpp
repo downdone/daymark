@@ -84,7 +84,11 @@ QString Ux75SmokeProbe::advance(){
         if(m_controller.transitionPending() || m_widget->property("motionInputBlocked").toBool()){
             if(m_wait.elapsed()<1500){m_widget->update();return {};}return fail(QStringLiteral("presented completion fence did not finish: exposed=%1 graph=%2 visible=%3 progress=%4 pending=%5 sync=%6 swap=%7 end=%8 visualId=%9 controllerId=%10 lostGraph=%11").arg(m_widget->isExposed()).arg(m_widget->isSceneGraphInitialized()).arg(m_widget->isVisible()).arg(m_widget->property("motionProgress").toDouble()).arg(m_controller.transitionPending()).arg(m_syncedFrames).arg(m_swappedFrames).arg(m_endedFrames).arg(m_widget->property("visualTransition").toInt()).arg(m_controller.transitionId()).arg(m_lostGraph));
         }
-        if(m_widget->geometry()!=m_canvas || m_geometryEvents!=m_geometryBaseline)return fail("shape change resized/repositioned native canvas");
+        if(m_widget->geometry()!=m_canvas || m_geometryEvents!=m_geometryBaseline){
+            qWarning()<<"Canvas before/after"<<m_canvas<<m_widget->geometry()<<"resizes"<<m_geometryEvents-m_geometryBaseline
+                      <<"available"<<m_widget->screen()->availableGeometry()<<"minimum"<<m_widget->minimumSize();
+            return fail("shape change resized/repositioned native canvas");
+        }
         if(m_emptyMask || m_lostGraph)return fail("shape change cleared mask or invalidated scene graph");
         if(targets[m_target]==0 && qAbs(m_widget->property("panelContentOpacity").toDouble()-1)>0.001)return fail("stable Panel content is faded");
         const auto expected=targets[m_target]==0?m_controller.panelRect():targets[m_target]==1?m_controller.miniRect():m_controller.ballRect();

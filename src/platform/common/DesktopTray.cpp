@@ -13,13 +13,13 @@ bool DesktopTray::notify(const QString& title,const QString& message)
     m_tray.showMessage(title,message,BrandIcons::application(),10000);
     return true; // Submitted to OS; delivery is not observable through QSystemTrayIcon.
 }
-DesktopTray::DesktopTray(WidgetViewModel& widget,QWindow* mainWindow,QObject* parent)
+DesktopTray::DesktopTray(TrayPort& widget,QWindow* mainWindow,QObject* parent)
     :QObject(parent),m_widget(widget),m_mainWindow(mainWindow)
 {
     m_menu.setObjectName(QStringLiteral("trayContextMenu"));
     const auto showMain=[this]{if(m_mainWindow){if(m_mainWindow->windowState()==Qt::WindowMinimized)m_mainWindow->showNormal();else m_mainWindow->setVisible(true);m_mainWindow->requestActivate();}};
-    connect(&m_widget,&WidgetViewModel::configurationRequested,this,[this,showMain]{showMain();if(m_mainWindow)QMetaObject::invokeMethod(m_mainWindow,"openTool",Q_ARG(QVariant,QVariant(QStringLiteral("settings"))));});
-    connect(&m_widget,&WidgetViewModel::openMainRequested,this,showMain);
+    connect(&m_widget,&TrayPort::configurationRequested,this,[this,showMain]{showMain();if(m_mainWindow)QMetaObject::invokeMethod(m_mainWindow,"openTool",Q_ARG(QVariant,QVariant(QStringLiteral("settings"))));});
+    connect(&m_widget,&TrayPort::openMainRequested,this,showMain);
     auto name=[](QAction* action,const char* id){action->setObjectName(QString::fromLatin1(id));return action;};
     name(m_menu.addAction(tr("打开主窗口"),this,showMain),"trayShowMain");
     name(m_menu.addAction(tr("在收集箱新建…"),this,[this,showMain]{showMain();if(m_mainWindow)QMetaObject::invokeMethod(m_mainWindow,"newTask",Q_ARG(QVariant,QVariant(QStringLiteral("inbox"))));}),"trayNewTask");
@@ -37,7 +37,7 @@ DesktopTray::DesktopTray(WidgetViewModel& widget,QWindow* mainWindow,QObject* pa
         if(m_mainWindow){m_mainWindow->setProperty("forceQuit",true);m_mainWindow->close();}
     }),"trayQuit");
     const auto refresh=[this,pass,restore,visibility]{pass->setChecked(m_widget.clickThrough());pass->setEnabled(m_widget.trayAvailable());restore->setEnabled(m_widget.clickThrough());restore->setVisible(m_widget.clickThrough());pass->setVisible(!m_widget.clickThrough());visibility->setText(m_widget.visible()?tr("隐藏任务组件"):tr("显示任务组件"));};
-    connect(&m_widget,&WidgetViewModel::stateChanged,this,refresh);
+    connect(&m_widget,&TrayPort::stateChanged,this,refresh);
     connect(&m_menu,&QMenu::aboutToShow,this,refresh);refresh();
     // Build commands even without a shell tray; never claim recovery is installed.
     if(!QSystemTrayIcon::isSystemTrayAvailable()){m_widget.setTrayAvailable(false);return;}

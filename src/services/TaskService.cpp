@@ -1,5 +1,5 @@
 #include "TaskService.h"
-#include "EventService.h"
+#include "domain/ScheduleRules.h"
 #include "TaskCycleService.h"
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -207,7 +207,7 @@ Result<void> TaskService::validate(Task& t) const
     if(t.planningState==QStringLiteral("INBOX") && (t.startOn || t.deadlineOn || t.todayFocus || t.schedule || !t.remindAtUtc.isEmpty()))
         t.planningState=QStringLiteral("ACTIVE");
     if(!QStringList{QStringLiteral("NONE"),QStringLiteral("DAILY"),QStringLiteral("WEEKLY"),QStringLiteral("MONTHLY"),QStringLiteral("YEARLY")}.contains(t.reminderRepeat) || t.reminderEvery<1 || t.reminderEvery>36500 || !QTimeZone(t.reminderZone.toUtf8()).isValid() || (t.reminderRepeat!=QStringLiteral("NONE") && (t.remindAtUtc.isEmpty() || !QDateTime::fromString(t.reminderAnchorUtc,Qt::ISODateWithMs).isValid())))return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("reminderInvalid"));
-    if(t.schedule){const auto& s=*t.schedule;CalendarEvent e;e.title=t.title;e.allDay=s.allDay;e.startOn=s.startOn;e.endOn=s.endOn;e.startUtc=s.startUtc;e.endUtc=s.endUtc;e.timeZone=s.timeZone;e.alertMinutes=s.alertMinutes;const auto valid=EventService::validate(e);if(!valid.ok())return valid;if(t.repeat && t.repeat->active && (s.allDay?s.startOn.daysTo(s.endOn):s.startUtc.secsTo(s.endUtc)/86400)>366)return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("recurrenceInvalid"));}
+    if(t.schedule){const auto& s=*t.schedule;CalendarEvent e;e.title=t.title;e.allDay=s.allDay;e.startOn=s.startOn;e.endOn=s.endOn;e.startUtc=s.startUtc;e.endUtc=s.endUtc;e.timeZone=s.timeZone;e.alertMinutes=s.alertMinutes;const auto valid=ScheduleRules::validate(e);if(!valid.ok())return valid;if(t.repeat && t.repeat->active && (s.allDay?s.startOn.daysTo(s.endOn):s.startUtc.secsTo(s.endUtc)/86400)>366)return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("recurrenceInvalid"));}
     QSet<QString> linked;for(const auto& link:t.links){if(link.taskId==t.id || linked.contains(link.taskId) || (link.role!=QStringLiteral("preparation") && link.role!=QStringLiteral("followup")))return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("eventInvalid"));linked.insert(link.taskId);const auto target=m_repository.find(link.taskId);if(!target.ok())return Result<void>::failure(ErrorCode::ValidationError,QStringLiteral("eventTaskMissing"));}
     if(m_catalog){const auto result=m_catalog->validateTask(t);if(!result.ok())return result;}
     if(!QueryService::inView(t,QStringLiteral("today"),m_clock.localToday())) t.evening=false;

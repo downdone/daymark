@@ -1,4 +1,5 @@
 #pragma once
+#include "ports/TrayPort.h"
 
 #include "platform/IWindowPlatform.h"
 #include "WidgetPresentation.h"
@@ -15,7 +16,7 @@
 namespace daymark {
 struct WidgetFrameFence;
 
-class WidgetViewModel final : public QObject {
+class WidgetViewModel final : public TrayPort {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("Owned by AppRuntime")
@@ -133,9 +134,6 @@ public:
     Q_INVOKABLE void normalizeGeometry();
 
 signals:
-    void openMainRequested();
-    void configurationRequested();
-    void stateChanged();
     void errorChanged();
 
 private:

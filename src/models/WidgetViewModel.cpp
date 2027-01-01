@@ -12,7 +12,7 @@
 namespace daymark {
 struct WidgetFrameFence {std::atomic<int> pending{-1},synced{-1};};
 WidgetViewModel::WidgetViewModel(IWindowPlatform& platform, QObject* parent)
-    : QObject(parent), m_platform(platform)
+    : TrayPort(parent), m_platform(platform)
 {
     m_saveTimer.setSingleShot(true);m_saveTimer.setInterval(500);
     connect(&m_saveTimer,&QTimer::timeout,this,&WidgetViewModel::saveSettings);

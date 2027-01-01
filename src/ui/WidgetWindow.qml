@@ -96,10 +96,6 @@ Window {
     readonly property bool compactNavigation:stackedPanelHeader && categoryRailWidth===0
     onCategoryRailWidthChanged:Qt.callLater(syncPanelMinimum)
     property var draftContext:null
-    property var browseDrafts:({})
-    property var browsePositions:({})
-    property string browseProfile:""
-    property string shownBrowseKey:""
     readonly property bool draftWrongProfile:!!draftContext && draftContext.profile!==workspace.widgetProfileToken
     readonly property string emptyTaskText:workspace.widgetContext==="today" ? qsTr("今天暂无待办") : workspace.widgetCategoryToday ? qsTr("该分类今天暂无待办") : qsTr("该分类暂无未完成任务")
     function captureDraftContext(){return {key:workspace.widgetContext,title:workspace.widgetContextTitle,todayOnly:workspace.widgetCategoryToday,profile:workspace.widgetProfileToken}}
@@ -129,43 +125,18 @@ Window {
         reportInteraction()
         if(!categoryPickerOpen && active && !controller.mini && !taskDragging)Qt.callLater(function(){if(!motionInputBlocked)if(addingTask)quickTitle.forceActiveFocus();else if(widget.categoryRailWidth>0)navigationBar.focusCategories();else if(widget.compactNavigation)compactCategory.forceActiveFocus();else categoryFallback.forceActiveFocus()})
     }
-    function stashBrowsePosition() {
-        if(!shownBrowseKey || browseProfile!==workspace.widgetProfileToken)return
-        const row=todayList.indexAt(1,todayList.contentY+1)
-        const item=todayList.itemAtIndex(row) as WidgetTaskRow
-        const current=todayList.currentItem as WidgetTaskRow
-        browsePositions[shownBrowseKey]={anchor:item?item.taskId:"",offset:item?todayList.contentY-item.y:0,current:current?current.taskId:""}
+    WidgetBrowseSession {
+        id: browse
+        workspace: widget.workspace
+        list: todayList
+        titleInput: quickTitle
+        preview: widgetTimePreview
+        onResetDraftContext: widget.draftContext=null
+        onResumeDraft: widget.addingTask=true
+        onResetPicker: {widget.categoryPickerOpen=false;categorySearch.clear()}
     }
-    function restoreBrowsePosition() {
-        todayList.forceLayout()
-        const state=browsePositions[workspace.widgetBrowseKey]
-        if(!state){todayList.positionViewAtBeginning();todayList.currentIndex=todayList.count?0:-1;return}
-        const anchor=workspace.widgetTaskIndex(state.anchor)
-        if(anchor>=0){todayList.positionViewAtIndex(anchor,ListView.Beginning);todayList.contentY=Math.max(todayList.originY,Math.min(todayList.originY+Math.max(0,todayList.contentHeight-todayList.height),todayList.contentY+state.offset))}
-        else todayList.positionViewAtBeginning()
-        const current=workspace.widgetTaskIndex(state.current);todayList.currentIndex=current>=0?current:todayList.count?Math.max(0,anchor):-1
-    }
-    function syncBrowsePresentation() {
-        const profile=workspace.widgetProfileToken
-        const key=workspace.widgetBrowseKey
-        if(browseProfile!==profile || shownBrowseKey!==key){
-            const previous=JSON.stringify([browseProfile,shownBrowseKey])
-            if(shownBrowseKey && quickTitle.text.length){
-                browseDrafts[previous]={text:quickTitle.text,ignored:widgetTimePreview.ignored,overrides:widgetTimePreview.overrides}
-            }else delete browseDrafts[previous]
-            const next=browseDrafts[JSON.stringify([profile,key])]
-            quickTitle.clear()
-            draftContext=null
-            if(next){
-                quickTitle.text=next.text
-                widgetTimePreview.ignored=next.ignored
-                widgetTimePreview.overrides=next.overrides
-                addingTask=true
-            }
-        }
-        if(browseProfile!==workspace.widgetProfileToken){browsePositions=({});browseProfile=workspace.widgetProfileToken;shownBrowseKey="";categoryPickerOpen=false;categorySearch.clear()}
-        if(shownBrowseKey!==workspace.widgetBrowseKey){shownBrowseKey=workspace.widgetBrowseKey;Qt.callLater(restoreBrowsePosition)}
-    }
+    function stashBrowsePosition(){browse.stashBrowsePosition()}
+    function syncBrowsePresentation(){browse.syncBrowsePresentation()}
     readonly property bool categoryDragging:navigationBar.categoryDragging
     property bool taskDragging: false
     property point taskDragPoint: Qt.point(0,0)
@@ -532,8 +503,9 @@ Window {
         const at=source.mapToGlobal(source.width,source.height)
         const edge=widgetMenu.contentItem.mapToGlobal(widgetMenu.contentItem.width+widgetMenu.rightPadding,-widgetMenu.topPadding)
         const expectedRight=Math.max(Screen.virtualX+6,Math.min(at.x-widgetMenu.width,Screen.virtualX+Screen.width-widgetMenu.width-6))+widgetMenu.width
-        const expectedTop=at.y+4
-        if(Math.abs(edge.x-expectedRight)>8 || Math.abs(edge.y-expectedTop)>8)return "menu is detached from button "+at+" / "+edge+" expectedRight="+expectedRight+" menuWidth="+widgetMenu.width+" screen="+Screen.virtualX+","+Screen.width
+        // Independent popup windows are constrained by the screen's lower edge.
+        const expectedTop=Math.max(Screen.virtualY,Math.min(at.y+4,Screen.virtualY+Screen.height-widgetMenu.height))
+        if(Math.abs(edge.x-expectedRight)>8 || Math.abs(edge.y-expectedTop)>8)return "menu is detached from button "+at+" / "+edge+" expectedRight="+expectedRight+" expectedTop="+expectedTop+" menuHeight="+widgetMenu.height+" menuWidth="+widgetMenu.width+" screen="+Screen.virtualX+","+Screen.width
         for(let i=0;i<widgetMenu.count;i++) {
             const item=widgetMenu.itemAt(i) as MenuItem
             if(item && item.text){if(item.width<item.implicitWidth-1)return "clipped item "+i;const label=item.contentItem as Text;if(item.font.pixelSize!==Theme.bodySize || !label || label.font.pixelSize!==Theme.bodySize || label.font.weight!==Font.Normal)return "menu font mismatch "+i;if(label.lineCount!==1)return "unexpected menu wrap "+i}
@@ -562,7 +534,7 @@ Window {
     function discardForExit() {
         exitContinuation=null
         quickTitle.clear()
-        browseDrafts=({})
+        browse.browseDrafts=({})
         if(taskInspector)taskInspector.discardForExit()
     }
     function protectClose(continuation) {
@@ -911,6 +883,13 @@ Window {
                     ListView {
                         id: todayList
                         objectName: "widgetTasks"
+                        // Model changes in Mini mode can precede delegate creation.
+                        // Lay out the visible viewport once after the transition.
+                        readonly property bool panelReady: visible && !widget.motionInputBlocked && !widget.controller.mini
+                        function settlePanel() {
+                            if (panelReady && width > 0 && height > 0) forceLayout()
+                        }
+                        onPanelReadyChanged: if (panelReady) Qt.callLater(settlePanel)
                         anchors.fill: parent
                         cacheBuffer: 0;clip: true;spacing: 2
                         model: widget.workspace.widgetTasks
@@ -940,6 +919,9 @@ Window {
                         Keys.onReturnPressed: {const row=currentItem as WidgetTaskRow;if(row)widget.openSmallTask(row.taskId,row)}
                         Keys.onSpacePressed: {const row=currentItem as WidgetTaskRow;if(row)row.complete()}
                         delegate: WidgetTaskRow {
+                            readonly property bool panelReady: visible && todayList.panelReady
+                            onPanelReadyChanged: if (panelReady) Qt.callLater(validatePresentation)
+                            Component.onCompleted: if (panelReady) Qt.callLater(validatePresentation)
                             width: todayList.width-Theme.scrollGutter
                             workspace: widget.workspace
                             reduceMotion: widget.reduceMotion

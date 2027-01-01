@@ -45,7 +45,7 @@ static bool synced(TaskWorkspace &w) {
         const auto s = w.syncState();
         return s.value("authenticated").toBool() && !s.value("busy").toBool() &&
                s.value("phase") == "ACTIVE" && s.value("pending_count").toInt() == 0;
-    });
+    }, QSslSocket::activeBackend()=="schannel"?60000:30000);
 }
 static bool settle(TaskWorkspace &w) {
     w.syncNow();

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(Daymark VERSION 4.3.0 LANGUAGES CXX)
-set(DAYMARK_VERSION "4.3.0")
+project(Daymark VERSION 4.3.1 LANGUAGES CXX)
+set(DAYMARK_VERSION "4.3.1")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,8 +45,10 @@ target_include_directories(daymark_style PRIVATE src/ui/style)
 target_link_libraries(daymark_style PUBLIC Qt6::Quick Qt6::QuickControls2)
 
 add_library(daymark_core STATIC
+    src/ports/AccountPort.h
     src/telemetry/Telemetry.h src/telemetry/Telemetry.cpp
     src/diagnostics/RuntimeLog.h src/diagnostics/RuntimeLog.cpp
+    src/domain/ScheduleRules.h src/domain/ScheduleRules.cpp
     src/domain/CalendarEvent.h src/persistence/EventRepository.h src/persistence/EventRepository.cpp src/services/EventService.h src/services/EventService.cpp
     src/platform/common/AccessibilityPreferences.h src/platform/common/AccessibilityPreferences.cpp
     src/domain/Task.h
@@ -66,6 +68,8 @@ add_library(daymark_core STATIC
 )
 target_include_directories(daymark_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(daymark_core PUBLIC Qt6::Core Qt6::Sql)
+# Export the workspace base classes to qmltyperegistrar without linking QML into core.
+qt_extract_metatypes(daymark_core)
 qt_add_resources(daymark_core daymark_schema PREFIX "/daymark" FILES src/persistence/migrations/001_init.sql src/persistence/migrations/002_area_archive.sql src/persistence/migrations/003_calendar_events.sql src/persistence/migrations/004_event_series.sql
         src/persistence/migrations/005_categories.sql
         src/persistence/migrations/006_task_relations.sql
@@ -81,11 +85,7 @@ set(DAYMARK_WINDOW_SOURCES
     src/models/WidgetViewModel.h src/models/WidgetViewModel.cpp
 )
 
-set(DAYMARK_WORKSPACE_SOURCES
-    src/models/TaskWorkspace.h src/models/TaskWorkspace.cpp src/models/TaskWorkspaceCalendar.cpp src/models/TaskWorkspaceWindow.cpp src/models/TaskWorkspaceReminders.cpp
-)
-
-qt_add_executable(daymark src/app/ChromeSmokeProbe.h src/app/ChromeSmokeProbe.cpp src/app/PickerLifecycleProbe.h src/app/PickerLifecycleProbe.cpp src/app/ObjectAuditProbe.h src/app/ObjectAuditProbe.cpp src/app/WidgetPointerSmokeProbe.h src/app/WidgetPointerSmokeProbe.cpp src/app/TimeInputSmokeProbe.h src/app/TimeInputSmokeProbe.cpp src/app/Ux35SmokeProbe.h src/app/Ux35SmokeProbe.cpp src/app/Ux34SmokeProbe.h src/app/Ux34SmokeProbe.cpp src/platform/common/ApplicationMenus.h src/platform/common/ApplicationMenus.cpp src/main.cpp src/app/AppRuntime.h src/app/AppRuntime.cpp src/app/SoakRunner.h src/app/SoakRunner.cpp)
+qt_add_executable(daymark src/app/RuntimeProbes.cpp src/app/WorkflowProbe.cpp src/app/ChromeSmokeProbe.h src/app/ChromeSmokeProbe.cpp src/app/PickerLifecycleProbe.h src/app/PickerLifecycleProbe.cpp src/app/ObjectAuditProbe.h src/app/ObjectAuditProbe.cpp src/app/WidgetPointerSmokeProbe.h src/app/WidgetPointerSmokeProbe.cpp src/app/TimeInputSmokeProbe.h src/app/TimeInputSmokeProbe.cpp src/app/Ux35SmokeProbe.h src/app/Ux35SmokeProbe.cpp src/app/Ux34SmokeProbe.h src/app/Ux34SmokeProbe.cpp src/platform/common/ApplicationMenus.h src/platform/common/ApplicationMenus.cpp src/main.cpp src/app/AppRuntime.h src/app/AppRuntime.cpp src/app/SoakRunner.h src/app/SoakRunner.cpp)
 set(DAYMARK_BRAND_ICONS)
 foreach(size IN ITEMS 16 20 24 32 48 64 128 256 512 1024)
     list(APPEND DAYMARK_BRAND_ICONS assets/icons/daymark-${size}.png)
@@ -127,7 +127,7 @@ if(APPLE)
 elseif(WIN32)
     set(DAYMARK_NATIVE_LAYER src/platform/windows/NativeWindowLayer.cpp)
 endif()
-qt_add_library(daymark_window_platform STATIC src/platform/common/ProcessResources.h src/platform/common/ProcessResources.cpp src/platform/common/QtWindowPlatform.h src/platform/common/QtWindowPlatform.cpp src/platform/common/NativeWindowLayer.h ${DAYMARK_NATIVE_LAYER})
+qt_add_library(daymark_window_platform STATIC src/ports/TrayPort.h src/platform/common/ProcessResources.h src/platform/common/ProcessResources.cpp src/platform/common/QtWindowPlatform.h src/platform/common/QtWindowPlatform.cpp src/platform/common/NativeWindowLayer.h ${DAYMARK_NATIVE_LAYER})
 target_include_directories(daymark_window_platform PUBLIC src)
 target_link_libraries(daymark_window_platform PUBLIC Qt6::Core Qt6::Gui)
 if(APPLE)
@@ -141,21 +141,32 @@ set_source_files_properties(src/ui/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TR
 target_sources(daymark PRIVATE src/platform/common/DesktopTray.h src/platform/common/DesktopTray.cpp)
 target_sources(daymark PRIVATE src/platform/common/WindowStateStore.h src/platform/common/WindowStateStore.cpp)
 target_sources(daymark PRIVATE src/platform/common/SystemEventFilter.h src/platform/common/SystemEventFilter.cpp)
+# Compile the workspace once. Keep its QML_ELEMENT header on each consumer
+# for executable-specific moc and Daymark's QML type registration.
+add_library(daymark_workspace OBJECT
+    src/models/TaskWorker_p.h src/models/TaskHistoryModel.h
+    src/models/TaskWorkspaceAccount.cpp src/models/TaskWorkspaceProjection.cpp
+    src/models/TaskWorkspace.cpp src/models/TaskWorkspaceCalendar.cpp
+    src/models/TaskWorkspaceWindow.cpp src/models/TaskWorkspaceReminders.cpp
+)
+set_target_properties(daymark_workspace PROPERTIES AUTOMOC OFF POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(daymark_workspace PUBLIC daymark_window_platform daymark_core Qt6::Qml Qt6::Gui)
+
 qt_add_qml_module(daymark
     URI Daymark
     VERSION 1.0
     QML_FILES src/ui/DaymarkTitleBar.qml src/ui/AccountWindow.qml src/ui/TaskSelection.qml src/ui/BrandWordmark.qml src/ui/BrandMark.qml src/ui/BrandLockup.qml src/ui/SettingsAboutPage.qml src/ui/TaskRowSummary.qml src/ui/TagMenu.qml src/ui/WindowResizeHandles.qml src/ui/TimeRangePicker.qml src/ui/PopoverSurface.qml
     QML_FILES src/ui/TaskDraftState.qml src/ui/TaskConflictDialog.qml src/ui/FormRow.qml src/ui/CatalogColors.qml src/ui/InlineClock.qml src/ui/CatalogPicker.qml src/ui/CatalogEditPopup.qml src/ui/CatalogCreateDialog.qml src/ui/DiscardChangesDialog.qml src/ui/CalendarPicker.qml src/ui/TimeField.qml src/ui/ReminderField.qml src/ui/TaskQuickEditor.qml src/ui/SettingSwitch.qml src/ui/DetailSection.qml src/ui/IconToolButton.qml src/ui/ActionButton.qml src/ui/AppIcon.qml src/ui/ActionBar.qml src/ui/SectionLabel.qml src/ui/StyleGallery.qml src/ui/WidgetAction.qml src/ui/WidgetTaskRow.qml src/ui/DateField.qml src/ui/FormGroup.qml src/ui/SegmentedPicker.qml src/ui/EmptyState.qml src/ui/SettingsDialog.qml src/ui/SettingsGroup.qml src/ui/SettingsRow.qml src/ui/SettingsToggle.qml src/ui/SettingsLink.qml src/ui/InspectorTabs.qml src/ui/ReminderPage.qml src/ui/DesktopCalendarWindow.qml
     QML_FILES src/ui/CategoryNameLabel.qml
-    QML_FILES src/ui/WidgetCategoryDropTarget.qml src/ui/WidgetActivityCapture.qml src/ui/WidgetTaskInspector.qml src/ui/WidgetCategoryRail.qml src/ui/ReminderInbox.qml src/ui/WidgetMoveHandle.qml src/ui/CalendarMetrics.qml src/ui/CalendarMonthStream.qml src/ui/CalendarMonthGrid.qml src/ui/ListViewportState.qml src/ui/CalendarDateMoveDialog.qml src/ui/CalendarCreatePopup.qml src/ui/UnscheduledTasksPanel.qml src/ui/TaskDragGesture.qml src/ui/TaskDragPayload.qml src/ui/TaskInspectorPicker.qml src/ui/CalendarTimeline.qml src/ui/YearCalendar.qml src/ui/TaskEditorSession.qml src/ui/TaskSnapshotObserver.qml src/ui/TaskTemporalFields.qml src/ui/Main.qml src/ui/WidgetWindow.qml src/ui/OrganizationPage.qml src/ui/TaskDetailsFields.qml src/ui/InputTimePreview.qml src/ui/TaskTimingFields.qml src/ui/CalendarPanel.qml src/ui/DataToolsDialog.qml src/ui/Theme.qml src/ui/NavSection.qml src/ui/NavRow.qml src/ui/SmartViewTile.qml src/ui/TaskContextMenu.qml src/ui/TaskRow.qml src/ui/DatePickerDialog.qml src/ui/BatchTaskDialog.qml
-    SOURCES src/platform/common/WindowChrome.h src/platform/common/WindowChrome.cpp ${DAYMARK_WINDOW_SOURCES} ${DAYMARK_WORKSPACE_SOURCES} src/platform/common/StartupController.h src/platform/common/StartupController.cpp
+    QML_FILES src/ui/WidgetCategoryDropTarget.qml src/ui/WidgetActivityCapture.qml src/ui/WidgetTaskInspector.qml src/ui/WidgetCategoryRail.qml src/ui/ReminderInbox.qml src/ui/WidgetMoveHandle.qml src/ui/CalendarMetrics.qml src/ui/CalendarMonthStream.qml src/ui/CalendarMonthGrid.qml src/ui/ListViewportState.qml src/ui/CalendarDateMoveDialog.qml src/ui/CalendarCreatePopup.qml src/ui/UnscheduledTasksPanel.qml src/ui/TaskDragGesture.qml src/ui/TaskDragPayload.qml src/ui/TaskInspectorPicker.qml src/ui/CalendarTimeline.qml src/ui/YearCalendar.qml src/ui/TaskEditorSession.qml src/ui/TaskSnapshotObserver.qml src/ui/TaskTemporalFields.qml src/ui/Main.qml src/ui/WidgetBrowseSession.qml src/ui/WidgetWindow.qml src/ui/OrganizationPage.qml src/ui/TaskDetailsFields.qml src/ui/InputTimePreview.qml src/ui/TaskTimingFields.qml src/ui/CalendarPanel.qml src/ui/DataToolsDialog.qml src/ui/Theme.qml src/ui/NavSection.qml src/ui/NavRow.qml src/ui/SmartViewTile.qml src/ui/TaskContextMenu.qml src/ui/TaskRow.qml src/ui/DatePickerDialog.qml src/ui/BatchTaskDialog.qml
+    SOURCES src/platform/common/WindowChrome.h src/platform/common/WindowChrome.cpp ${DAYMARK_WINDOW_SOURCES} src/models/TaskWorkspace.h src/platform/common/StartupController.h src/platform/common/StartupController.cpp
         src/platform/common/SingleInstance.h src/platform/common/SingleInstance.cpp
 )
 target_include_directories(daymark PRIVATE src src/models src/platform/common)
 target_sources(daymark PRIVATE src/app/Ux37SmokeProbe.h src/app/Ux37SmokeProbe.cpp src/app/Ux38SmokeProbe.h src/app/Ux38SmokeProbe.cpp src/app/Ux39SmokeProbe.h src/app/Ux39SmokeProbe.cpp)
 target_sources(daymark PRIVATE src/app/Ux75SmokeProbe.h src/app/Ux75SmokeProbe.cpp src/app/Ux71SmokeProbe.h src/app/Ux71SmokeProbe.cpp src/platform/common/SmokeMenuControl.h src/platform/common/SmokeMenuControl.cpp)
 target_sources(daymark PRIVATE src/app/Ux76SmokeProbe.h src/app/Ux76SmokeProbe.cpp)
-target_link_libraries(daymark PRIVATE daymark_window_platform daymark_core daymark_styleplugin Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Widgets Qt6::Network)
+target_link_libraries(daymark PRIVATE daymark_workspace daymark_styleplugin Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Widgets Qt6::Network)
 target_compile_definitions(daymark PRIVATE DAYMARK_VERSION="${DAYMARK_VERSION}")
 set(DAYMARK_UPDATE_FIXTURE_APP_VERSION "" CACHE STRING "Synthetic update validation version; never a release build")
 if(DAYMARK_UPDATE_FIXTURE_APP_VERSION)
@@ -174,6 +185,7 @@ else()
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME layer_dependencies COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/LayerDependencies.cmake")
     if(WIN32)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         add_test(NAME diagnostic_registry COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate-diagnostics.py" --check)
@@ -323,14 +335,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_performance PRIVATE daymark_core Qt6::Test)
     add_test(NAME performance COMMAND test_performance)
     set_tests_properties(task_service PROPERTIES TIMEOUT 30)
-    qt_add_executable(test_ux34_workspace tests/integration/Ux34WorkspaceTest.cpp ${DAYMARK_WORKSPACE_SOURCES})
+    qt_add_executable(test_ux34_workspace tests/integration/Ux34WorkspaceTest.cpp src/models/TaskWorkspace.h)
     target_include_directories(test_ux34_workspace PRIVATE src)
-    target_link_libraries(test_ux34_workspace PRIVATE daymark_window_platform daymark_core Qt6::Qml Qt6::Gui Qt6::Widgets Qt6::Test)
+    target_link_libraries(test_ux34_workspace PRIVATE daymark_workspace Qt6::Widgets Qt6::Test)
     add_test(NAME ux34_workspace COMMAND test_ux34_workspace)
     set_tests_properties(ux34_workspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
-    qt_add_executable(test_task_workspace tests/integration/TaskWorkspaceTest.cpp ${DAYMARK_WORKSPACE_SOURCES})
+    qt_add_executable(test_task_workspace tests/integration/TaskWorkspaceTest.cpp src/models/TaskWorkspace.h)
     target_include_directories(test_task_workspace PRIVATE src)
-    target_link_libraries(test_task_workspace PRIVATE daymark_window_platform daymark_core Qt6::Qml Qt6::Gui Qt6::Test)
+    target_link_libraries(test_task_workspace PRIVATE daymark_workspace Qt6::Test)
     add_test(NAME task_workspace COMMAND test_task_workspace)
     set_tests_properties(task_workspace PROPERTIES TIMEOUT 40)
     qt_add_executable(test_single_instance tests/integration/SingleInstanceTest.cpp src/platform/common/SingleInstance.h src/platform/common/SingleInstance.cpp)

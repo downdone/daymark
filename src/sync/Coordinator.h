@@ -1,5 +1,6 @@
 #pragma once
-#include "models/TaskWorkspace.h"
+#include "ports/AccountPort.h"
+#include <QTimer>
 #include "platform/common/SyncCredentials.h"
 #include "Schema.h"
 #include "ProfileIndex.h"
@@ -33,10 +34,10 @@ struct Response {
 };
 
 // One coordinator per workspace, on the GUI event loop. SQL and business facts
-// remain on TaskWorkspace's worker. Every continuation is fenced on logout.
+// remain on AccountPort's worker. Every continuation is fenced on logout.
 class Coordinator final : public QObject {
   public:
-    Coordinator(TaskWorkspace &workspace, const QString &directory,
+    Coordinator(AccountPort &workspace, const QString &directory,
                 SyncCredentialStore &credentials, QObject *parent = nullptr)
         : QObject(parent), workspace(workspace), credentials(credentials), network(this),
           index(directory) {
@@ -60,7 +61,7 @@ class Coordinator final : public QObject {
                 });return true;
             },[this]{if(active && activePath.startsWith("/telemetry/"))active->abort();},this);
         connect(&timer, &QTimer::timeout, this, [this] { cycle(); });
-        connect(&workspace, &TaskWorkspace::syncActionRequested, this,
+        connect(&workspace, &AccountPort::syncActionRequested, this,
                 [this](const QString &action, const QVariantMap &values) {
                     if (action == "login")
                         login(values);
@@ -98,15 +99,15 @@ class Coordinator final : public QObject {
                         });
                     }
                 });
-        connect(&workspace, &TaskWorkspace::stateChanged, this, [this] {
+        connect(&workspace, &AccountPort::readyChanged, this, [this] {
             if (!started && this->workspace.ready()) {
                 started = true;
                 initialize();
             }
         });
-        connect(&workspace, &TaskWorkspace::operationFinished, this,
-                [this](const QString &, bool ok) {
-                    if (!ok || !this->workspace.ready())
+        connect(&workspace, &AccountPort::localMutationCommitted, this,
+                [this] {
+                    if (!this->workspace.ready())
                         return;
                     db("profile", {}, [this](auto p) {
                         if (p.ok()) {
@@ -154,7 +155,7 @@ class Coordinator final : public QObject {
     }
 
   private:
-    TaskWorkspace &workspace;
+    AccountPort &workspace;
     SyncCredentialStore &credentials;
     QNetworkAccessManager network;
     QPointer<QNetworkReply> active;
@@ -302,7 +303,12 @@ class Coordinator final : public QObject {
         req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
         const bool telemetryCall=path.startsWith("/telemetry/");
         const int requestBudget=path == "/v1/auth/logout" ? 1000 : telemetryCall ? 3000 : 15000;
-        req.setTransferTimeout(requestBudget);
+        // Schannel may spend longer than the response budget building the
+        // Windows trust chain on a new TLS connection. Never replay a request.
+        const bool coldTls=requestBudget==15000 && req.url().scheme()=="https" &&
+                           QSslSocket::activeBackend()=="schannel";
+        const int connectBudget=coldTls?45000:requestBudget;
+        req.setTransferTimeout(connectBudget);
         req.setRawHeader("X-Daymark-DTO-Version",
                          path == "/v1/capabilities" || supportsTaskCycles(capabilities) ? "2" : "1");
         req.setRawHeader("Accept", "application/json");
@@ -319,6 +325,17 @@ class Coordinator final : public QObject {
         if (!chunkHash.isEmpty())
             req.setRawHeader("X-Chunk-SHA256", chunkHash);
         auto *reply = network.sendCustomRequest(req, method, data);
+        if(coldTls){
+            auto* idle=new QTimer(reply);
+            idle->setSingleShot(true);
+            idle->setTimerType(Qt::PreciseTimer);
+            idle->setInterval(requestBudget);
+            connect(reply,&QNetworkReply::requestSent,idle,[idle]{idle->start();});
+            connect(reply,&QNetworkReply::readyRead,idle,[idle]{idle->start();});
+            connect(reply,&QNetworkReply::uploadProgress,idle,[idle](qint64 sent,qint64){if(sent>0)idle->start();});
+            connect(reply,&QNetworkReply::finished,idle,&QTimer::stop);
+            connect(idle,&QTimer::timeout,reply,[reply]{if(reply->isRunning())reply->abort();});
+        }
         if(telemetryCall)QTimer::singleShot(4000,reply,[reply]{if(reply->isRunning())reply->abort();});
         diagnostics::event("network","request.started",{{"request_id",clientRequestId},
             {"operation",telemetryCall?"telemetry":path=="/v1/capabilities"?"capabilities":path=="/v1/auth/register"?"register":path=="/v1/auth/login"?"login":"sync"},
@@ -345,7 +362,7 @@ class Coordinator final : public QObject {
         });
         connect(reply, &QNetworkReply::finished, this,
                 [this, reply, bytes, tooLarge, fence, method, path, data, schema,
-                 done = std::move(done), authorized, retried, chunkHash, elapsed, stage, clientRequestId,tlsErrors,requestBudget]() mutable {
+                 done = std::move(done), authorized, retried, chunkHash, elapsed, stage, clientRequestId,tlsErrors,requestBudget,connectBudget]() mutable {
                     *bytes += reply->readAll();
                     Response result;
                     result.status =
@@ -365,7 +382,7 @@ class Coordinator final : public QObject {
                         const auto body=QJsonDocument::fromJson(data).object();
                         for(const auto& field:QStringList{"login","password","old_password","new_password","access_token","refresh_token"})if(body.value(field).isString())secrets.append(body.value(field).toString());
                     }
-                    const auto lowLevel=networkEvidence(networkError,reply->errorString(),*tlsErrors,server,result.status,requestBudget,secrets);
+                    const auto lowLevel=networkEvidence(networkError,reply->errorString(),*tlsErrors,server,result.status,*stage=="waiting_response"?requestBudget:connectBudget,secrets);
                     reply->deleteLater();
                     if (fence != serial)
                         return;

@@ -2,7 +2,7 @@
 #include "DataTransfer.h"
 #include "UnifiedTaskMigration.h"
 #include "TaskRepository.h"
-#include "services/EventService.h"
+#include "domain/ScheduleRules.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -185,7 +185,7 @@ Result<ImportOutcome> DataTransfer::insert(QSqlDatabase db,const QJsonObject& in
                 e.startOn=QDate::fromString(row.value(QStringLiteral("start_on")).toString(),Qt::ISODate);e.endOn=QDate::fromString(row.value(QStringLiteral("end_on")).toString(),Qt::ISODate);
                 e.startUtc=QDateTime::fromString(row.value(QStringLiteral("start_at_utc")).toString(),Qt::ISODateWithMs);e.endUtc=QDateTime::fromString(row.value(QStringLiteral("end_at_utc")).toString(),Qt::ISODateWithMs);e.timeZone=row.value(QStringLiteral("time_zone")).toString();
                 e.repeatFrequency=row.value(QStringLiteral("repeat_frequency")).toString();e.repeatInterval=row.value(QStringLiteral("repeat_interval")).toInt();e.repeatUntil=QDate::fromString(row.value(QStringLiteral("repeat_until")).toString(),Qt::ISODate);e.alertMinutes=row.value(QStringLiteral("alert_minutes")).toInt();if(!row.value(QStringLiteral("repeat_until")).isNull() && !e.repeatUntil.isValid())return fail();
-                if(!EventService::validate(e).ok())return fail();
+                if(!ScheduleRules::validate(e).ok())return fail();
             }
             if(table==QStringLiteral("recurrence_templates")) {
                 const auto frequency=row.value(QStringLiteral("frequency")).toString();
@@ -226,7 +226,7 @@ Result<ImportOutcome> DataTransfer::insert(QSqlDatabase db,const QJsonObject& in
         }
     }
     if(!convertLegacyEvents(db,QDateTime::currentDateTimeUtc()).ok())return fail();
-    {TaskRepository repository(db);const auto all=repository.all();if(!all.ok())return fail();for(const auto& task:all.value)if(task.schedule){const auto& s=*task.schedule;CalendarEvent e;e.title=task.title;e.allDay=s.allDay;e.startOn=s.startOn;e.endOn=s.endOn;e.startUtc=s.startUtc;e.endUtc=s.endUtc;e.timeZone=s.timeZone;e.alertMinutes=s.alertMinutes;if(!EventService::validate(e).ok())return fail();}}
+    {TaskRepository repository(db);const auto all=repository.all();if(!all.ok())return fail();for(const auto& task:all.value)if(task.schedule){const auto& s=*task.schedule;CalendarEvent e;e.title=task.title;e.allDay=s.allDay;e.startOn=s.startOn;e.endOn=s.endOn;e.startUtc=s.startUtc;e.endUtc=s.endUtc;e.timeZone=s.timeZone;e.alertMinutes=s.alertMinutes;if(!ScheduleRules::validate(e).ok())return fail();}}
     if(!q.exec(QStringLiteral("SELECT c.id FROM projects c JOIN projects p ON p.id=c.parent_id WHERE c.id=c.parent_id OR p.parent_id IS NOT NULL LIMIT 1")) || q.next())return fail();q.finish();
     {QHash<QString,QString> parents;QSet<QString> checked;
         if(!q.exec(QStringLiteral("SELECT id,parent_task_id FROM tasks")))return fail();while(q.next())parents.insert(q.value(0).toString(),q.value(1).toString());q.finish();

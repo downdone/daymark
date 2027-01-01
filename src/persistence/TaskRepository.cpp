@@ -1,7 +1,8 @@
+#include <QSqlError>
 #include "ScopedTransaction.h"
 #include "TaskRepository.h"
 #include "TaskCycleRepository.h"
-#include "services/ReminderSchedule.h"
+#include "domain/ScheduleRules.h"
 #include <QSqlQuery>
 #include <QVariant>
 #include <QSet>
@@ -11,12 +12,14 @@
 
 namespace daymark {
 namespace {
+const QString taskRelations = QStringLiteral(" FROM tasks t LEFT JOIN tasks pt ON pt.id=t.parent_task_id LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN projects c ON c.id=p.parent_id LEFT JOIN headings h ON h.id=t.heading_id LEFT JOIN areas a ON a.id=COALESCE(t.direct_area_id,p.area_id) LEFT JOIN task_view_order o ON o.task_id=t.id AND o.view_code='today' ");
+const QString reminderEligibility = QStringLiteral("WHERE t.local_removed_at_utc IS NULL AND t.purged_at_utc IS NULL AND t.deleted_at_utc IS NULL AND COALESCE(c.archived,a.archived,0)=0 AND (c.id IS NULL OR (c.deleted_at_utc IS NULL AND c.status='OPEN' AND c.planning_state='ACTIVE')) AND COALESCE(p.archived,0)=0 AND (t.status='OPEN' OR (t.status='COMPLETED' AND EXISTS(SELECT 1 FROM task_cycles cycle WHERE cycle.task_id=t.id AND cycle.active=1 AND cycle.next_start_utc IS NOT NULL))) AND t.planning_state='ACTIVE' AND (t.project_id IS NULL OR (p.deleted_at_utc IS NULL AND p.status='OPEN' AND p.planning_state='ACTIVE')) AND t.remind_at_utc IS NOT NULL AND (t.reminder_fired_at_utc IS NULL OR t.reminder_repeat<>'NONE')");
 const QString selectTasks = QStringLiteral(
     "SELECT t.id,t.title,t.note_text,t.planning_state,t.status,t.start_on,t.deadline_on,"
     "t.today_focus,t.evening,t.created_at_utc,t.updated_at_utc,t.completed_at_utc,t.cancelled_at_utc,"
     "t.deleted_at_utc,t.row_version,t.sort_order,t.project_id,p.planning_state,p.status,CASE WHEN p.archived=1 THEN 'archived' ELSE p.deleted_at_utc END,"
     "t.direct_area_id,t.heading_id,p.title,t.remind_at_utc,t.reminder_fired_at_utc,o.sort_order,COALESCE(p.parent_id,p.area_id),t.recurrence_template_id,t.occurrence_on,t.instance_overridden,h.title,h.sort_order "
-    ",COALESCE(c.title,a.name),CASE WHEN c.id IS NOT NULL THEN (c.archived=1 OR c.status<>'OPEN' OR c.planning_state<>'ACTIVE' OR c.deleted_at_utc IS NOT NULL) ELSE COALESCE(a.archived,0) END,t.parent_task_id,t.pinned,t.important,pt.title,t.reminder_repeat,t.reminder_every,t.reminder_anchor_utc,t.reminder_zone,t.deletion_group_id,t.completion_group_id,t.sync_occurrence_key,t.sync_occurrence_on,t.local_removed_at_utc,t.purged_at_utc FROM tasks t LEFT JOIN tasks pt ON pt.id=t.parent_task_id LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN projects c ON c.id=p.parent_id LEFT JOIN headings h ON h.id=t.heading_id LEFT JOIN areas a ON a.id=COALESCE(t.direct_area_id,p.area_id) LEFT JOIN task_view_order o ON o.task_id=t.id AND o.view_code='today' ");
+    ",COALESCE(c.title,a.name),CASE WHEN c.id IS NOT NULL THEN (c.archived=1 OR c.status<>'OPEN' OR c.planning_state<>'ACTIVE' OR c.deleted_at_utc IS NOT NULL) ELSE COALESCE(a.archived,0) END,t.parent_task_id,t.pinned,t.important,pt.title,t.reminder_repeat,t.reminder_every,t.reminder_anchor_utc,t.reminder_zone,t.deletion_group_id,t.completion_group_id,t.sync_occurrence_key,t.sync_occurrence_on,t.local_removed_at_utc,t.purged_at_utc") + taskRelations;
 std::optional<QDate> dateValue(const QVariant& value)
 { return value.isNull() ? std::nullopt : std::optional<QDate>(QDate::fromString(value.toString(), Qt::ISODate)); }
 QVariant dateSql(const std::optional<QDate>& date)
@@ -84,10 +87,12 @@ bool loadDetails(QSqlDatabase db,QList<Task>& tasks,const QString& taskId={})
 Result<QList<Task>> TaskRepository::all(bool includeRemoved) const
 {
     QSqlQuery query(m_db);
+    query.setForwardOnly(true);
     if (!query.exec(selectTasks + (includeRemoved?QString():QStringLiteral("WHERE t.local_removed_at_utc IS NULL AND t.purged_at_utc IS NULL ")) + QStringLiteral("ORDER BY t.sort_order,t.id")))
         return Result<QList<Task>>::failure(ErrorCode::PersistenceError, QStringLiteral("databaseRead"));
     QList<Task> tasks;
     while(query.next()) tasks.append(readTask(query));
+    if(query.lastError().isValid())return Result<QList<Task>>::failure(ErrorCode::PersistenceError, QStringLiteral("databaseRead"));
     query.finish();
     if(!loadDetails(m_db,tasks))return Result<QList<Task>>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseRead"));
     return {tasks, {}};
@@ -207,11 +212,28 @@ Result<void> TaskRepository::atomically(const std::function<Result<void>()>& com
     return {};
 }
 
+// Share eligibility with claimDueReminders. Compare instants with the same
+// Qt parser, including imported offsets, without loading task details.
+Result<bool> TaskRepository::mayHaveDueReminder(const QDateTime& now) const
+{
+    QSqlQuery query(m_db);
+    query.setForwardOnly(true);
+    if(!query.exec(QStringLiteral("SELECT t.remind_at_utc")+taskRelations+reminderEligibility))
+        return Result<bool>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseRead"));
+    while(query.next()){
+        const auto at=QDateTime::fromString(query.value(0).toString(),Qt::ISODateWithMs);
+        if(at.isValid() && at<=now)return {true,{}};
+    }
+    if(query.lastError().isValid())
+        return Result<bool>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseRead"));
+    return {false,{}};
+}
+
 Result<QList<Task>> TaskRepository::claimDueReminders(const QString& now)
 {
     ScopedTransaction writeScope(m_db);if(!writeScope.active())return Result<QList<Task>>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));
     QSqlQuery q(m_db);
-    if(!q.exec(selectTasks+QStringLiteral("WHERE t.local_removed_at_utc IS NULL AND t.purged_at_utc IS NULL AND t.deleted_at_utc IS NULL AND COALESCE(c.archived,a.archived,0)=0 AND (c.id IS NULL OR (c.deleted_at_utc IS NULL AND c.status='OPEN' AND c.planning_state='ACTIVE')) AND COALESCE(p.archived,0)=0 AND (t.status='OPEN' OR (t.status='COMPLETED' AND EXISTS(SELECT 1 FROM task_cycles cycle WHERE cycle.task_id=t.id AND cycle.active=1 AND cycle.next_start_utc IS NOT NULL))) AND t.planning_state='ACTIVE' AND (t.project_id IS NULL OR (p.deleted_at_utc IS NULL AND p.status='OPEN' AND p.planning_state='ACTIVE')) AND t.remind_at_utc IS NOT NULL AND (t.reminder_fired_at_utc IS NULL OR t.reminder_repeat<>'NONE') ORDER BY t.remind_at_utc"))) {
+    if(!q.exec(selectTasks+reminderEligibility+QStringLiteral(" ORDER BY t.remind_at_utc"))) {
         writeScope.rollback();return Result<QList<Task>>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseRead"));
     }
     QList<Task> due;
@@ -223,7 +245,7 @@ Result<QList<Task>> TaskRepository::claimDueReminders(const QString& now)
     for(auto& task:due) {
         if(task.syncRemoteDeletionPending)continue;
         const auto scheduled=task.remindAtUtc;
-        QDateTime next;if(task.reminderRepeat!=QStringLiteral("NONE"))next=ReminderSchedule::nextAfter(QDateTime::fromString(task.reminderAnchorUtc,Qt::ISODateWithMs),task.reminderRepeat,task.reminderEvery,QTimeZone(task.reminderZone.toUtf8()),instant);
+        QDateTime next;if(task.reminderRepeat!=QStringLiteral("NONE"))next=ScheduleRules::nextAfter(QDateTime::fromString(task.reminderAnchorUtc,Qt::ISODateWithMs),task.reminderRepeat,task.reminderEvery,QTimeZone(task.reminderZone.toUtf8()),instant);
         if(task.reminderRepeat!=QStringLiteral("NONE") && !next.isValid()){writeScope.rollback();return Result<QList<Task>>::failure(ErrorCode::ValidationError,QStringLiteral("reminderInvalid"));}
         q.prepare(QStringLiteral("INSERT INTO task_reminder_history(id,task_id,scheduled_at_utc,fired_at_utc) VALUES(?,?,?,?) ON CONFLICT(task_id,scheduled_at_utc) DO NOTHING"));
         q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));q.addBindValue(task.id);q.addBindValue(scheduled);q.addBindValue(now);if(!q.exec()){writeScope.rollback();return Result<QList<Task>>::failure(ErrorCode::PersistenceError,QStringLiteral("databaseWrite"));}

@@ -277,11 +277,13 @@ inline Result<QJsonValue> normalize(QJsonValue value, const QString &name = {}) 
         auto o = value.toObject();
         if (o.value("type") == QStringLiteral("task.create") && !o.contains("initial"))
             o.insert("initial", QJsonObject{});
-        for (auto it = o.begin(); it != o.end(); ++it) {
+        const auto original = o;
+        for (auto it = original.constBegin(); it != original.constEnd(); ++it) {
+            if (!it.value().isObject() && !it.value().isArray()) continue;
             auto r = normalize(it.value(), it.key());
             if (!r.ok())
                 return r;
-            it.value() = r.value;
+            if (it.value() != r.value) o.insert(it.key(), r.value);
         }
         return {o, {}};
     }
@@ -289,10 +291,12 @@ inline Result<QJsonValue> normalize(QJsonValue value, const QString &name = {}) 
         return {value, {}};
     QJsonArray a = value.toArray();
     for (int i = 0; i < a.size(); ++i) {
-        auto r = normalize(a[i]);
+        const auto item = a.at(i);
+        if (!item.isArray() && !item.isObject()) continue;
+        auto r = normalize(item);
         if (!r.ok())
             return r;
-        a[i] = r.value;
+        if (item != r.value) a[i] = r.value;
     }
     QStringList fields;
     if (QStringList{"tag_ids", "task_ids", "member_ids"}.contains(name))
